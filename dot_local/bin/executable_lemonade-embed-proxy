@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Fixed-name front door for the Lemonade embedder and reranker.
+
+Listens where the old ramalama sidecars did (8082 embeddings, 8083 rerank) so
+zotero-mcp and TurboVault keep their configured model names. That matters:
+zotero-mcp drops its whole Chroma collection when the configured embedding
+model_name changes, so the clients must never see Lemonade's own names.
+
+- Rewrites the model name and path to Lemonade's API.
+- Refuses (503) to cold-load a model when MemAvailable is below MIN_FREE_GIB;
+  clients then degrade (TurboVault falls back to BM25). An already-loaded
+  model is always served.
+- Unloads each model after IDLE_SECS without requests.
+"""
+import json
+import os
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LEMONADE = os.environ.get("LEMONADE_URL", "http://127.0.0.1:13305/api/v1")
+MIN_FREE_GIB = float(os.environ.get("EMBED_PROXY_MIN_FREE_GIB", "16"))
+IDLE_SECS = int(os.environ.get("EMBED_PROXY_IDLE_SECS", "900"))
+TIMEOUT = 600
+
+# port -> (Lemonade model, Lemonade endpoint, accepted client paths, advertised id)
+# Never point 8082 at a different GGUF or quant: the Zotero and TurboVault indexes
+# hold vectors from Qwen3-Embedding-8B Q5_K_M (sha256 022d33b4…), and a different
+# model would make new vectors silently incomparable with the stored ones.
+ROUTES = {
+    8082: ("user.Qwen3-Embedding-8B-Q5", "embeddings",
+           {"/v1/embeddings", "/embeddings"}, "Qwen/Qwen3-Embedding-8B-GGUF"),
+    8083: ("user.bge-reranker-v2-m3-Q8", "reranking",
+           {"/v1/rerank", "/rerank", "/v1/reranking", "/reranking"}, "bge-reranker-v2-m3"),
+}
+
+# Start the idle clock at proxy start, so a model loaded before a restart gets a full idle window.
+last_use = {route[0]: time.time() for route in ROUTES.values()}
+lock = threading.Lock()
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def lemonade(path, body=None, timeout=10):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{LEMONADE}/{path}", data=data,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def loaded_models():
+    """Lemonade reports loaded names without the 'user.' prefix."""
+    try:
+        health = lemonade("health")
+    except Exception:
+        return None
+    return {m.get("model_name") for m in health.get("all_models_loaded") or []}
+
+
+def is_loaded(model, names):
+    return model in names or model.removeprefix("user.") in names
+
+
+def mem_available_gib():
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1024 / 1024
+    return 0.0
+
+
+def idle_reaper():
+    while True:
+        time.sleep(60)
+        names = loaded_models()
+        if not names:
+            continue
+        now = time.time()
+        for model in last_use:
+            with lock:
+                idle = now - last_use[model]
+            if is_loaded(model, names) and idle >= IDLE_SECS:
+                try:
+                    lemonade("unload", {"model_name": model}, timeout=30)
+                    log(f"unloaded {model} after {int(idle)}s idle")
+                except Exception as e:
+                    log(f"unload {model} failed: {e}")
+
+
+def make_handler(port):
+    model, endpoint, paths, advertised = ROUTES[port]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def reply(self, code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            # Health checks (zotero-process, lem-status) must see Lemonade, not just the proxy.
+            if loaded_models() is None:
+                self.reply(502, {"error": "Lemonade is not reachable"})
+            elif self.path.rstrip("/") in ("/v1/models", "/models"):
+                self.reply(200, {"object": "list", "data": [
+                    {"id": advertised, "object": "model", "owned_by": "lemonade"}]})
+            elif self.path.rstrip("/") in ("/health", "/v1/health"):
+                self.reply(200, {"status": "ok"})
+            else:
+                self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            if self.path.rstrip("/") not in paths:
+                self.reply(404, {"error": f"unsupported path {self.path}"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except Exception as e:
+                self.reply(400, {"error": f"bad request: {e}"})
+                return
+
+            names = loaded_models()
+            if names is None:
+                self.reply(502, {"error": "Lemonade is not reachable"})
+                return
+            if not is_loaded(model, names):
+                free = mem_available_gib()
+                if free < MIN_FREE_GIB:
+                    log(f"refused cold load of {model}: {free:.1f} GiB available < {MIN_FREE_GIB}")
+                    self.reply(503, {"error": f"memory guard: {free:.1f} GiB available, "
+                                              f"need {MIN_FREE_GIB} GiB to load {model}"})
+                    return
+                log(f"cold-loading {model} ({free:.1f} GiB available)")
+
+            with lock:
+                last_use[model] = time.time()
+            payload["model"] = model
+            req = urllib.request.Request(f"{LEMONADE}/{endpoint}", data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                    code, body = r.status, r.read()
+            except urllib.error.HTTPError as e:
+                code, body = e.code, e.read()
+            except Exception as e:
+                self.reply(502, {"error": f"Lemonade request failed: {e}"})
+                return
+            finally:
+                with lock:
+                    last_use[model] = time.time()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    return Handler
+
+
+def main():
+    servers = [ThreadingHTTPServer(("127.0.0.1", port), make_handler(port)) for port in ROUTES]
+    for s in servers:
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    log(f"proxy up on {sorted(ROUTES)}; min free {MIN_FREE_GIB} GiB; idle unload {IDLE_SECS}s")
+    idle_reaper()
+
+
+if __name__ == "__main__":
+    main()

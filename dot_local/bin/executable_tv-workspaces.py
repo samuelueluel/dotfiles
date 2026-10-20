@@ -54,6 +54,8 @@ def parse_session_meta(file_path):
         "first_prompt": "",
         "last_assistant": "",
         "turn_count": 0,
+        "launcher": "",
+        "provider": "",
     }
     try:
         with open_transcript(file_path) as f:
@@ -65,6 +67,18 @@ def parse_session_meta(file_path):
                         entry = json.loads(line)
                         if entry.get("type") == "session_info" and entry.get("name"):
                             meta["name"] = entry.get("name").strip()
+                    except Exception:
+                        pass
+                elif '"customType":"launcher"' in line:
+                    try:
+                        entry = json.loads(line)
+                        if not meta["launcher"]:
+                            meta["launcher"] = (entry.get("data") or {}).get("type", "")
+                    except Exception:
+                        pass
+                elif not meta["provider"] and '"type":"model_change"' in line:
+                    try:
+                        meta["provider"] = json.loads(line).get("provider", "")
                     except Exception:
                         pass
                 elif '"session"' in line and '"type":"session"' in line:
@@ -109,6 +123,23 @@ def parse_session_meta(file_path):
     return meta
 
 
+# Title markers match the launchers' terminal-title symbols.
+AGENT_MARKERS = {"claude": "ĉ", "pi": "π", "pihat": "π̂", "cf": "π̂", "beta": "β", "betahat": "β̂"}
+LOCAL_PROVIDERS = {"local", "halogen", "strix"}
+
+
+def agent_marker(meta):
+    """Claude Code, else the recorded Pi launcher, else local/cloud from the first model."""
+    if meta.get("agent") == "claude":
+        return AGENT_MARKERS["claude"]
+    if meta.get("launcher") in AGENT_MARKERS:
+        return AGENT_MARKERS[meta["launcher"]]
+    provider = meta.get("provider")
+    if not provider:
+        return ""
+    return AGENT_MARKERS["pi"] if provider in LOCAL_PROVIDERS else AGENT_MARKERS["pihat"]
+
+
 def unfiled_session_files():
     """Unfiled Pi transcripts plus Claude Code transcripts not yet filed."""
     files = glob.glob(os.path.join(UNFILED_DIR, "*.jsonl"))
@@ -117,8 +148,8 @@ def unfiled_session_files():
 
 
 def claude_launch(session_path, expect_key=None):
-    """(command, cwd) resuming a Claude Code session; Stata keys use claudebeta."""
-    launcher = "claudebeta" if expect_key in ("ctrl-b", "ctrl-h", "beta", "betahat") else "claude"
+    """(command, cwd) resuming a Claude Code session; Stata keys use claude-beta."""
+    launcher = "claude-beta" if expect_key in ("ctrl-b", "ctrl-h", "beta", "betahat") else "claude"
     cwd, command = claude_resume_command(session_path, launcher)
     return command, (cwd if os.path.isdir(cwd) else None)
 
@@ -178,8 +209,9 @@ def effective_session_title(meta, summary):
 def session_display(meta, folder, rel_time, summary_store):
     summary = get_summary(meta, summary_store)
     title = effective_session_title(meta, summary)
-    if meta.get("agent") == "claude":
-        title = "ĉ " + title
+    marker = agent_marker(meta)
+    if marker:
+        title = f"{marker} {title}"
     display = f"  [{folder}] {rel_time:<8} {title}"
     snippet = summary_search_text(summary, limit=None)
     if snippet:
@@ -339,6 +371,9 @@ def cmd_preview(target):
                 title = effective_session_title(meta, summary)
                 snippet = summary_search_text(summary, limit=140)
                 suffix = f" — {snippet}" if snippet else ""
+                marker = agent_marker(meta)
+                if marker:
+                    title = f"{marker} {title}"
                 print(f" • \033[32m{rel_time:<8}\033[0m {title}{suffix}")
 
         print("\n" + "─" * 50)
@@ -347,7 +382,7 @@ def cmd_preview(target):
         print("  Ctrl+N → Start a fresh conversation in this folder")
         print("  Ctrl+R → Rename this workspace folder")
         print("  Session picker: Enter=pihat  Ctrl+B=betahat  Ctrl+L=pi  Ctrl+H=beta")
-        print("  Claude sessions (ĉ): Enter/Ctrl+L=claude  Ctrl+B/Ctrl+H=claudebeta")
+        print("  Claude sessions (ĉ): Enter/Ctrl+L=claude  Ctrl+B/Ctrl+H=claude-beta")
         return
 
     if target.startswith("new:"):
@@ -415,7 +450,8 @@ def cmd_preview(target):
         if is_unfiled_claude_path(session_path):
             folder = "Unfiled"
 
-        print(f"\033[1;36m{title}\033[0m")
+        marker = agent_marker(meta)
+        print(f"\033[1;36m{marker + ' ' if marker else ''}{title}\033[0m")
         print(f"\033[2mFolder: {folder}  │  Updated: {dt} ({rel_time})  │  Turns: {meta['turn_count']}\033[0m")
         print(f"\033[2mCWD: {meta['cwd']}  │  ID: {meta['id'][:12]}...\033[0m\n")
 
@@ -435,7 +471,7 @@ def cmd_preview(target):
         if meta.get("agent") == "claude":
             print("  Claude Code session (ĉ)")
             print("  Enter/Ctrl+L → Resume with claude")
-            print("  Ctrl+B/Ctrl+H → Resume with claudebeta (Stata)")
+            print("  Ctrl+B/Ctrl+H → Resume with claude-beta (Stata)")
             print("  Ctrl+M → Move/stash this chat into another folder")
             return
         print("  Enter  → Resume with pihat (cloud)")

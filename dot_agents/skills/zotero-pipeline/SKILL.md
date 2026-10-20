@@ -25,7 +25,8 @@ REQUEST
 - Every processing run uses the GPU for hours or minutes. Before starting one, tell Samuel the exact item keys, the stages, and a rough time estimate, and get his explicit go-ahead. A research request never authorizes processing.
 - Use exact parent item keys. Never turn an unresolved or empty collection into an unscoped run, embed or re-embed.
 - Only one pipeline GPU server runs at a time. The batch starts and stops its own Surya (`:18090`) and Qwen (`:18084`) servers; never start them by hand for a live run, and never run a host-wide `pkill llama-server`.
-- Ask Samuel to run `serve-embedder` or `serve-reranker` when they are down. Never start or stop them yourself.
+- The embedder (`:8082`) and reranker (`:8083`) load on demand through `lemonade-embed-proxy.service`. If they fail or the proxy reports its memory guard, report it to Samuel; never restart the proxy or Lemonade yourself.
+- Since `samuel-v0.11.0.28`, a changed embedding `model_name` or provider raises `EmbeddingModelMismatchError` and leaves the index untouched. Never set `ZOTERO_MCP_ALLOW_MODEL_RESET=1`.
 - Since `samuel-v0.11.0.27`, indexing keeps an item's old chunks until its new ones are written, and `zotero-process` indexes one item per call with a 90-minute timeout. A stopped or hung index stage leaves interrupted items on their old chunks; resume the run to finish them.
 - Before deleting chunks, archiving an index, or approving a mass rebuild, show the exact targets and get Samuel's explicit approval. Use the reviewed helpers under `scripts/`; never substitute raw destructive shell commands.
 - Never upload PDFs to Zotero Cloud. Adding and linking items belongs to [library management](../zotero-library/SKILL.md).
@@ -38,7 +39,7 @@ REQUEST
 2. Metadata, tag, item-type and collection changes need no processing or re-embedding.
 3. Check that each item has exactly one intended PDF attachment. Fix ambiguous or missing attachments through [library management](../zotero-library/SKILL.md) first.
 4. Zotero Desktop should be running when a run starts, so items resolve. It must be fully closed, with an empty `~/Zotero/zotero.sqlite-wal`, before graph or reference rebuilds; immutable SQLite reads ignore pending WAL writes.
-5. The embedder (`:8082`) must answer before a run; the index stage needs it.
+5. The embedder proxy (`:8082`) must answer before a run; the index stage needs it. The model loads on demand, so a cold load needs at least 16 GiB free when indexing starts.
 6. Inspect live state (run logs, `state.json`, the index) rather than trusting counts or dates in notes.
 
 ## 2. Process New or Changed Papers

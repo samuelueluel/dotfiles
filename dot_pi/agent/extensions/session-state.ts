@@ -31,7 +31,11 @@ function resolveStateFilePath(ctx?: ExtensionContext): string {
 	return pidFile;
 }
 
-function syncRunningState(pi: ExtensionAPI, ctx: ExtensionContext, overrideModel?: any, overrideThinking?: string) {
+const LAUNCHER_ENTRY_TYPE = "launcher";
+const KNOWN_LAUNCHERS = new Set(["pi", "pihat", "beta", "betahat", "cf"]);
+
+// Returns the launcher type the shell launcher wrote to the state file, if any.
+function syncRunningState(pi: ExtensionAPI, ctx: ExtensionContext, overrideModel?: any, overrideThinking?: string): string | undefined {
 	try {
 		const stateFile = resolveStateFilePath(ctx);
 		const model = overrideModel || ctx.model;
@@ -82,6 +86,7 @@ function syncRunningState(pi: ExtensionAPI, ctx: ExtensionContext, overrideModel
 		const cwdParts = (ctx.cwd || process.cwd()).split("/");
 		const dir = cwdParts[cwdParts.length - 1] || ctx.cwd || "samuel";
 
+		const launcherType = meta.type;
 		if (!meta.type) meta.type = defaultType;
 		if (modelStr) meta.model = modelStr;
 		if (thinking) meta.thinking = thinking;
@@ -91,12 +96,25 @@ function syncRunningState(pi: ExtensionAPI, ctx: ExtensionContext, overrideModel
 		fs.mkdirSync(path.dirname(stateFile), { recursive: true });
 		const out = Object.entries(meta).map(([k, v]) => `${k}=${v}`).join("\n") + "\n";
 		fs.writeFileSync(stateFile, out, "utf8");
+		return launcherType;
+	} catch {}
+	return undefined;
+}
+
+// Record the launching profile once per transcript so tv-workspaces can mark it.
+function recordLauncher(pi: ExtensionAPI, ctx: ExtensionContext, launcherType?: string) {
+	if (!launcherType || !KNOWN_LAUNCHERS.has(launcherType)) return;
+	try {
+		const sm: any = ctx.sessionManager;
+		const entries: any[] = (sm?.getEntries?.() ?? sm?.getBranch?.() ?? []) as any[];
+		if (entries.some((e) => e?.type === "custom" && e?.customType === LAUNCHER_ENTRY_TYPE)) return;
+		pi.appendEntry(LAUNCHER_ENTRY_TYPE, { type: launcherType });
 	} catch {}
 }
 
 export default function(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
-		syncRunningState(pi, ctx);
+		recordLauncher(pi, ctx, syncRunningState(pi, ctx));
 	});
 	pi.on("model_select", async (event, ctx) => {
 		syncRunningState(pi, ctx, event.model);

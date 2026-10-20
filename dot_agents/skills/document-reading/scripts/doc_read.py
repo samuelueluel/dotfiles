@@ -7,6 +7,8 @@ Main command
 Follow-up commands
   status <workdir>                   print the ingest report again
   render <workdir> --pages SPEC      render pages (or a crop) to PNG for visual inspection
+         [--crop x0,y0,x1,y1] [--tiles] [--dpi N]
+                                     --tiles: 300-dpi tiles the viewer will not shrink
   ocr    <workdir> --pages SPEC      OCR extra pages, then rebuild best.md
   text   <workdir> [--pages SPEC] [--layer best|native|ocr]
                                      write a reading file for a page range or a single layer
@@ -26,6 +28,7 @@ import hashlib
 import html
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -71,13 +74,28 @@ CROP_MIN_PX = 120
 #: is an independent second reading of the OCR and text layer.
 VIEW_ALL_MAX_PAGES = 15
 MIN_MEDIA_SIDE = 200  # skip icons and rules embedded in office files
+#: Images smaller than this (long side) are enlarged up to UPSCALE_MAX times before OCR:
+#: Surya misreads punctuation and symbols in text at screen size (screenshots).
+UPSCALE_BELOW = 2000
+UPSCALE_MAX = 3
+#: On scanned pages and images, table/form/handwriting crops are cut from a render at
+#: TILE_DPI and split into tiles of at most VIEW_MAX_SIDE, so the viewer does not shrink
+#: them; the 1568 px full page is illegible for dense scans such as census sheets.
+TILE_DPI = 300
+TILE_LABELS = {"Table", "Form", "Handwriting"}
+TILE_MAX_GRID = 3  # at most 3 x 3 tiles per crop; larger crops are scaled down to fit
+TILE_OVERLAP = 0.08
+#: This many consecutive OCR table rows (or lines) that are identical apart from a leading
+#: row number means Surya looped; normal tables in the Zotero library never exceed 6.
+REPEAT_RUN = 8
 
 PANDOC_EXT = {".docx", ".odt", ".epub", ".rtf", ".pptx", ".xlsx", ".html", ".htm"}
 TEXT_EXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".xml", ".yaml", ".yml", ".tex", ".log"}
 LEGACY_EXT = {".doc", ".xls", ".ppt", ".pages", ".numbers", ".key"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".gif", ".heic", ".avif"}
 
-NUM_RE = re.compile(r"(?<![\d.])[-−–]?\d[\d,]*(?:\.\d+)?")
+DASHES = "-\u2010\u2011\u2012\u2013\u2212\ufe63\uff0d"
+NUM_RE = re.compile(rf"(?<![\d.])[{DASHES}]?\d[\d,]*(?:\.\d+)?")
 WORD_RE = re.compile(r"[^\W\d_]{4,}")
 MATH_FONT_RE = re.compile(r"CMMI|CMSY|CMEX|MSBM|MSAM|Math|STIX|MTMI|MTSY|Symbol", re.I)
 MATH_CHARS = set("∑∫∂≤≥≈≠±×÷√∞αβγδεζηθκλμνξπρστφχψωΓΔΘΛΞΠΣΦΨΩ∈∉⊂⊆∀∃→⇒⇔∇")
@@ -315,6 +333,17 @@ def image_size(path: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def upscale_small(png: Path) -> float:
+    """Enlarge a small image in place before OCR; returns the factor (1.0 = unchanged)."""
+    long_side = max(image_size(png))
+    if not 0 < long_side < UPSCALE_BELOW:
+        return 1.0
+    f = min(UPSCALE_MAX, UPSCALE_BELOW / long_side)
+    subprocess.run(["magick", str(png), "-filter", "Lanczos", "-resize", f"{f * 100:.1f}%", str(png)],
+                   check=True, capture_output=True)
+    return round(f, 2)
+
+
 def prep(src: Path, redo: bool) -> Path:
     """Create (or reuse) the work directory and extract native content. No OCR."""
     if not src.is_file():
@@ -358,8 +387,9 @@ def prep(src: Path, redo: bool) -> Path:
             if proc.returncode or not frames:
                 die(f"ImageMagick could not read the image (HEIC/AVIF may be unsupported): "
                     f"{proc.stderr.strip()[-300:]}", 3)
-            for i, _ in enumerate(frames):
-                m["pages"].append({"page": i + 1, "chars": 0, "flags": ["image"], "needs_ocr": True, "structured": True})
+            for i, frame in enumerate(frames):
+                m["pages"].append({"page": i + 1, "chars": 0, "flags": ["image"], "needs_ocr": True, "structured": True,
+                                   "upscaled": upscale_small(frame)})
             m["page_count"] = len(frames)
 
         elif kind == "pandoc":
@@ -385,7 +415,8 @@ def prep(src: Path, redo: bool) -> Path:
                 if min(w, h) < MIN_MEDIA_SIDE:
                     png.unlink()
                     continue
-                m["units"][png.stem] = {"source": str(f.relative_to(wd)), "png": str(png.relative_to(wd))}
+                m["units"][png.stem] = {"source": str(f.relative_to(wd)), "png": str(png.relative_to(wd)),
+                                        "upscaled": upscale_small(png)}
             m["page_count"] = 1
 
         elif kind == "text":
@@ -593,8 +624,9 @@ def _norm(text: str) -> str:
 def numbers(text: str, min_digits: int = 2) -> collections.Counter:
     c: collections.Counter = collections.Counter()
     for tok in NUM_RE.findall(text):
-        tok = tok.replace(",", "").replace("−", "-").replace("–", "-").lstrip("-")
-        if len(tok.replace(".", "")) >= min_digits or ("." in tok and min_digits > 2):
+        # Keep the sign: a minus one layer lost is exactly what this check must flag.
+        tok = re.sub(f"^[{DASHES}]", "-", tok.replace(",", ""))
+        if len(tok.replace(".", "").lstrip("-")) >= min_digits or ("." in tok and min_digits > 2):
             c[tok] += 1
     return c
 
@@ -608,6 +640,8 @@ def compare_layers(native: str, ocr_md: str, min_digits: int = 2) -> dict:
 
     min_digits=3 ignores footnote markers, which old scan OCR layers often miss.
     """
+    # OCR tables and forms are HTML; attributes such as border="1" or width: 100% are not printed text.
+    ocr_md = html.unescape(re.sub(r"<[^>]+>", " ", ocr_md))
     native, ocr_md = _norm(native), _norm(ocr_md)
     a, b = numbers(native, min_digits), numbers(ocr_md, min_digits)
     total = max(sum(a.values()), sum(b.values()))
@@ -630,6 +664,41 @@ def compare_layers(native: str, ocr_md: str, min_digits: int = 2) -> dict:
     }
 
 
+ROW_NUMBER_RE = re.compile(rf"[{DASHES}\d\s.,:;()%$*+/]*")
+
+
+def repeat_run(md: str) -> tuple[int, str]:
+    """Longest run of identical consecutive OCR table rows (ignoring a leading row number) or lines.
+
+    Surya sometimes loops on dense or handwritten tables and fills dozens of rows with one guess.
+    """
+    def cell_text(s: str) -> str:
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s)).split())
+
+    rows = []
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", md, re.S):
+        cells = [cell_text(c) for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, re.S)]
+        numbers_only = any(cells) and all(ROW_NUMBER_RE.fullmatch(c) for c in cells)
+        while cells and ROW_NUMBER_RE.fullmatch(cells[0]):
+            cells = cells[1:]
+        rows.append("0" if numbers_only else " | ".join(cells))
+    lines = [cell_text(line) for line in re.sub(r"<table.*?</table>", "\n", md, flags=re.S).splitlines()]
+    best = (0, "")
+    for seq in (rows, lines):
+        run, prev = 0, None
+        for r in seq:
+            if not any(ch.isalnum() for ch in r):  # blank rows and rules neither count nor break a run
+                continue
+            if sum(ch.isalpha() for ch in r) < 4:  # rows of numbers break it
+                run, prev = 0, None
+                continue
+            run = run + 1 if r == prev else 1
+            prev = r
+            if run > best[0]:
+                best = (run, r[:80])
+    return best
+
+
 # ------------------------------------------------------------------ OCR orchestration
 
 def ocr_pages(wd: Path, m: dict, pages: list[int], url: str) -> None:
@@ -650,7 +719,10 @@ def ocr_pages(wd: Path, m: dict, pages: list[int], url: str) -> None:
             meta = m["pages"][p - 1]
             info = {"engine": "surya-ocr-2", "blocks": stats, "errors": stats.get("errors", 0),
                     "chars": sum(1 for c in md if not c.isspace()),
-                    "crops": save_crops(wd, img_dir / f"{stem}.png", p, blocks)}
+                    "crops": save_crops(wd, m, p, img_dir / f"{stem}.png", blocks)}
+            run, row = repeat_run(md)
+            if run >= REPEAT_RUN:
+                info["repeats"] = {"run": run, "row": row}
             native_f = page_file(wd, p, "native")
             if m["kind"] == "pdf" and not meta["needs_ocr"]:
                 info.update(compare_layers(native_f.read_text(encoding="utf-8"), md))
@@ -663,8 +735,47 @@ def ocr_pages(wd: Path, m: dict, pages: list[int], url: str) -> None:
     run_surya(wd, url, items, on_chunk)
 
 
-def save_crops(wd: Path, png: Path, page: int, blocks: list[dict]) -> list[dict]:
-    """Cut tables, figures and forms out of the OCR render (192 dpi) for close viewing."""
+def tile_boxes(w: int, h: int, side: int = VIEW_MAX_SIDE) -> list[tuple[int, int, int, int]]:
+    """Overlapping grid of boxes, each at most `side` px, covering a w x h image."""
+    def spans(n_px: int) -> list[tuple[int, int]]:
+        if n_px <= side:
+            return [(0, n_px)]
+        n = math.ceil(n_px / (side * (1 - TILE_OVERLAP)))
+        t = min(side, math.ceil(n_px / n * (1 + TILE_OVERLAP)))
+        return [(round(i * (n_px - t) / (n - 1)), round(i * (n_px - t) / (n - 1)) + t) for i in range(n)]
+
+    return [(x0, y0, x1, y1) for y0, y1 in spans(h) for x0, x1 in spans(w)]
+
+
+def save_tiles(im, stem: Path) -> list[tuple[str, Path]]:
+    """Save `im` as `stem`.png, or as `stem`-rRcC.png tiles when the viewer would shrink it."""
+    from PIL import Image
+
+    limit = int(TILE_MAX_GRID * VIEW_MAX_SIDE * (1 - TILE_OVERLAP)) - 2
+    if max(im.size) > limit:
+        s = limit / max(im.size)
+        im = im.resize((int(im.width * s), int(im.height * s)), Image.Resampling.LANCZOS)
+    boxes = tile_boxes(*im.size)
+    if len(boxes) == 1:
+        path = stem.with_name(stem.name + ".png")
+        im.save(path)
+        return [("", path)]
+    xs, ys = sorted({b[0] for b in boxes}), sorted({b[1] for b in boxes})
+    out = []
+    for b in boxes:
+        name = f"r{ys.index(b[1]) + 1}c{xs.index(b[0]) + 1}"
+        path = stem.with_name(f"{stem.name}-{name}.png")
+        im.crop(b).save(path)
+        out.append((name, path))
+    return out
+
+
+def save_crops(wd: Path, m: dict, page: int, png: Path, blocks: list[dict]) -> list[dict]:
+    """Cut tables, figures and forms out of the OCR render (192 dpi) for close viewing.
+
+    On scanned pages, tables, forms and handwriting are cut from a TILE_DPI render instead and
+    split into tiles; on images, from the OCR render, also tiled.
+    """
     from PIL import Image  # Surya venv has Pillow
 
     out, k = [], 0
@@ -675,7 +786,13 @@ def save_crops(wd: Path, png: Path, page: int, blocks: list[dict]) -> list[dict]
     if not targets or not png.exists():
         return out
     crop_dir.mkdir(exist_ok=True)
-    with Image.open(png) as im:
+    sharp = None
+    if any(b["label"] in TILE_LABELS for b in targets):
+        if m["kind"] == "image":
+            sharp = png
+        elif m["pages"][page - 1]["needs_ocr"]:
+            sharp = render_page_png(wd, m, page, png.with_name(f"{png.stem}-{TILE_DPI}dpi.png"), TILE_DPI, 12000)
+    with Image.open(png) as im, (Image.open(sharp) if sharp else contextlib.nullcontext()) as hi:
         w, h = im.size
         for b in sorted(targets, key=lambda b: b.get("reading_order", 0)):
             x0, y0, x1, y1 = b["bbox"]
@@ -684,7 +801,18 @@ def save_crops(wd: Path, png: Path, page: int, blocks: list[dict]) -> list[dict]
             pad = 0.01 * max(w, h)
             box = (max(0, int(x0 - pad)), max(0, int(y0 - pad)), min(w, int(x1 + pad)), min(h, int(y1 + pad)))
             k += 1
-            path = crop_dir / f"p{page:04d}-{k:02d}-{b['label'].lower()}.png"
+            stem = crop_dir / f"p{page:04d}-{k:02d}-{b['label'].lower()}"
+            if hi is not None and b["label"] in TILE_LABELS:
+                sx, sy = hi.width / w, hi.height / h
+                region = hi.crop((int(box[0] * sx), int(box[1] * sy), int(box[2] * sx), int(box[3] * sy)))
+                up = m["pages"][page - 1].get("upscaled", 1.0)
+                if up > 1:  # tiles of an enlarged image add no detail; tile at its real size
+                    region = region.resize((round(region.width / up), round(region.height / up)),
+                                           Image.Resampling.LANCZOS)
+                for name, path in save_tiles(region, stem):
+                    out.append({"label": b["label"], "tile": name, "path": str(path.relative_to(wd))})
+                continue
+            path = stem.with_name(stem.name + ".png")
             im.crop(box).save(path)
             out.append({"label": b["label"], "path": str(path.relative_to(wd))})
     return out
@@ -699,6 +827,9 @@ def ocr_media(wd: Path, m: dict, stems: list[str], url: str) -> None:
             md, stats = blocks_to_md(entry[0].get("blocks", []) if entry else [], u["png"])
             (wd / "pages" / f"{stem}.ocr.md").write_text(md, encoding="utf-8")
             u["ocr"] = {"engine": "surya-ocr-2", "blocks": stats, "chars": sum(1 for c in md if not c.isspace())}
+            run, row = repeat_run(md)
+            if run >= REPEAT_RUN:
+                u["ocr"]["repeats"] = {"run": run, "row": row}
         save_manifest(wd, m)
 
     run_surya(wd, url, items, on_chunk)
@@ -716,8 +847,19 @@ def plan_ocr(m: dict) -> list[int]:
 
 # ------------------------------------------------------------------ reading file
 
+def loop_label(ocr_info: dict | None) -> str:
+    rep = (ocr_info or {}).get("repeats")
+    return (f"OCR UNRELIABLE: Surya repeated one row {rep['run']} times; read the page images, "
+            "not this text; " if rep else "")
+
+
 def page_layer(wd: Path, meta: dict) -> tuple[str, str]:
     """(header label, body) for one page of best.md."""
+    label, body = _page_layer(wd, meta)
+    return loop_label(meta.get("ocr")) + label, body
+
+
+def _page_layer(wd: Path, meta: dict) -> tuple[str, str]:
     p = meta["page"]
     ocr_f, nat_f = page_file(wd, p, "ocr"), page_file(wd, p, "native")
     ocr_info = meta.get("ocr")
@@ -744,7 +886,7 @@ def build_reading_file(wd: Path, m: dict, pages: list[int] | None = None, layer:
         for stem, u in m.get("units", {}).items():
             f = wd / "pages" / f"{stem}.ocr.md"
             if f.exists():
-                parts.append(f"\n\n===== Embedded image {u['source']} [OCR; view {u['png']}] =====\n\n"
+                parts.append(f"\n\n===== Embedded image {u['source']} [{loop_label(u.get('ocr'))}OCR; view {u['png']}] =====\n\n"
                              f"{f.read_text(encoding='utf-8')}")
         out = out or wd / "best.md"
         out.write_text("".join(parts), encoding="utf-8")
@@ -770,7 +912,8 @@ def build_reading_file(wd: Path, m: dict, pages: list[int] | None = None, layer:
 def look_pages(m: dict) -> dict[int, str]:
     """Pages the agent must view, with the reason."""
     if m["kind"] == "image":
-        return {p["page"]: "image" for p in m["pages"]}
+        return {p["page"]: "image" + (", OCR looped" if (p.get("ocr") or {}).get("repeats") else "")
+                for p in m["pages"]}
     if m["kind"] != "pdf":
         return {}
     look: dict[int, str] = {}
@@ -797,6 +940,8 @@ def look_pages(m: dict) -> dict[int, str]:
             reasons.append("OCR found no text")
         if meta["needs_ocr"] and not o:
             reasons.append("no OCR")
+        if o.get("repeats"):
+            reasons.append("OCR looped")
         if reasons:
             look[p] = ", ".join(reasons)
         elif short:
@@ -830,7 +975,8 @@ def report(wd: Path, m: dict, renders: dict[int, Path] | None = None) -> str:
     elif m.get("units"):
         lines.append(f"Embedded images OCR'd: {len([u for u in m['units'].values() if u.get('ocr')])}")
     if m["kind"] == "pandoc":
-        view = [f"  {u['source']}: {wd / u['png']}" for u in m.get("units", {}).values()]
+        view = [f"  {u['source']}{' (OCR looped)' if (u.get('ocr') or {}).get('repeats') else ''}: {wd / u['png']}"
+                for u in m.get("units", {}).values()]
     else:
         look = look_pages(m)
         view = []
@@ -839,7 +985,8 @@ def report(wd: Path, m: dict, renders: dict[int, Path] | None = None) -> str:
                 continue
             view.append(f"  p{p} ({look[p]}): {renders[p]}")
             for c in (m["pages"][p - 1].get("ocr") or {}).get("crops", []):
-                view.append(f"      {c['label']} crop: {wd / c['path']}")
+                kind = f"tile {c['tile']}" if c.get("tile") else "crop"
+                view.append(f"      {c['label']} {kind}: {wd / c['path']}")
     if view:
         lines.append(f"VIEW THESE IMAGES ({len(view)}):")
         lines += view
@@ -904,9 +1051,25 @@ def render(args) -> None:
     out_dir = wd / "render"
     out_dir.mkdir(exist_ok=True)
     tag = "" if not crop else "-crop-" + "-".join(f"{c:.2f}" for c in crop)
+    if args.tiles:
+        from PIL import Image
+
+        dpi = args.dpi or TILE_DPI
+        for p in pages:
+            big = out_dir / f"p{p:04d}{tag}-{dpi}dpi-whole.png"
+            render_page_png(wd, m, p, big, dpi, 12000, crop)
+            with Image.open(big) as im:
+                up = m["pages"][p - 1].get("upscaled", 1.0)
+                if up > 1:  # images enlarged for OCR: tile at their real size
+                    im = im.resize((round(im.width / up), round(im.height / up)), Image.Resampling.LANCZOS)
+                for _name, path in save_tiles(im, out_dir / f"p{p:04d}{tag}-{dpi}dpi-tiles"):
+                    print(path)
+            big.unlink()
+        return
+    dpi = args.dpi or VIEW_DPI
     for p in pages:
-        out = out_dir / f"p{p:04d}{tag}-{args.dpi}dpi.png"
-        render_page_png(wd, m, p, out, args.dpi, args.max_side, crop)
+        out = out_dir / f"p{p:04d}{tag}-{dpi}dpi.png"
+        render_page_png(wd, m, p, out, dpi, args.max_side, crop)
         print(out)
 
 
@@ -971,8 +1134,9 @@ def main() -> None:
     s.add_argument("--many", action="store_true"); s.set_defaults(fn=ingest)
     s = sub.add_parser("status"); s.add_argument("workdir"); s.set_defaults(fn=status)
     s = sub.add_parser("render"); s.add_argument("workdir"); s.add_argument("--pages", required=True)
-    s.add_argument("--dpi", type=int, default=VIEW_DPI); s.add_argument("--max-side", type=int, default=VIEW_MAX_SIDE)
-    s.add_argument("--crop"); s.add_argument("--many", action="store_true"); s.set_defaults(fn=render)
+    s.add_argument("--dpi", type=int); s.add_argument("--max-side", type=int, default=VIEW_MAX_SIDE)
+    s.add_argument("--crop"); s.add_argument("--tiles", action="store_true")
+    s.add_argument("--many", action="store_true"); s.set_defaults(fn=render)
     s = sub.add_parser("ocr"); s.add_argument("workdir"); s.add_argument("--pages", required=True)
     s.add_argument("--redo", action="store_true"); s.add_argument("--many", action="store_true"); s.set_defaults(fn=ocr_cmd)
     s = sub.add_parser("text"); s.add_argument("workdir"); s.add_argument("--pages")

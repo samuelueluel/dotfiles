@@ -7,7 +7,9 @@ import test from "node:test";
 
 const AGENT_DIR = resolve(process.env.HOME, ".pi/agent");
 const PI_BIN = "/home/linuxbrew/.linuxbrew/bin/pi";
-const OPERATION_NAMES = [
+// The document-analysis bridge was retired on 2026-10-16; none of its tools may reappear.
+const RETIRED_DOCUMENT_TOOLS = [
+  "document_analysis_load",
   "document_analysis_list",
   "document_analysis_status",
   "document_analysis_attach",
@@ -37,7 +39,7 @@ export default function (pi) {
   delete env.NODE_OPTIONS;
   const child = spawn(
     PI_BIN,
-    ["--no-session", "--mode", "json", "-e", extension, "-p", "First call the document_analysis_load tool. After it succeeds, reply with OK."],
+    ["--no-session", "--mode", "json", "-e", extension, "-p", "Reply with OK."],
     { cwd: "/var/home/samuel", env, stdio: ["ignore", "pipe", "pipe"] },
   );
   let stdout = "";
@@ -71,16 +73,14 @@ export default function (pi) {
   }
 }
 
-test("first provider payload omits retired workflows and deferred document operations", async () => {
+test("first provider payload omits retired workflows and retired document tools", async () => {
   const outputDir = await mkdtemp(join(tmpdir(), "pi-outbound-payload-result-"));
   const outputPath = join(outputDir, "payload.json");
   try {
     const result = await runPayloadProbe(outputPath);
-    assert.ok(result.payloads?.length >= 2, "probe did not capture fresh payloads before and after loading");
+    assert.ok(result.payloads?.length >= 1, "probe did not capture a provider payload");
     const first = result.payloads[0];
-    const second = result.payloads[1];
     const firstPayload = first.payload ?? {};
-    const secondPayload = second.payload ?? {};
     const toolNamesInPayload = (payload) => {
       const names = new Set();
       const visit = (value) => {
@@ -102,48 +102,30 @@ test("first provider payload omits retired workflows and deferred document opera
       return names;
     };
     const firstNames = toolNamesInPayload(firstPayload);
-    const secondNames = toolNamesInPayload(secondPayload);
     const firstImmediateNames = new Set(
       (Array.isArray(firstPayload.tools) ? firstPayload.tools : [])
         .map((tool) => tool?.name ?? tool?.function?.name)
         .filter(Boolean),
     );
 
-    assert.ok(firstNames.has("document_analysis_load"));
-    for (const name of OPERATION_NAMES) assert.equal(firstNames.has(name), false, name);
+    for (const name of RETIRED_DOCUMENT_TOOLS) assert.equal(firstNames.has(name), false, name);
     assert.equal(JSON.stringify(firstPayload).includes("SubagentWorkflow"), false);
-    assert.ok(secondNames.has("document_analysis_load"));
-    for (const name of OPERATION_NAMES) {
-      assert.ok(secondNames.has(name), `loader did not expose ${name} in the provider payload`);
-    }
-    assert.equal(JSON.stringify(secondPayload).includes("SubagentWorkflow"), false);
-
-    const missingUnrelated = [...firstNames].filter((name) => !secondNames.has(name));
-    assert.deepEqual(missingUnrelated, [], "loading document tools removed unrelated provider tools");
-    const addedNames = [...secondNames].filter((name) => !firstNames.has(name)).sort();
-    assert.deepEqual(addedNames, [...OPERATION_NAMES].sort(), "only document operations should be added after loading");
 
     for (const name of ["read", "bash", "grep", "find", "ls", "ask_user", "todo"]) {
       assert.ok(firstImmediateNames.has(name), `core tool missing from first payload: ${name}`);
     }
     assert.deepEqual(
-      first.activeTools.filter((name) => OPERATION_NAMES.includes(name)),
+      first.activeTools.filter((name) => RETIRED_DOCUMENT_TOOLS.includes(name)),
       [],
-    );
-    assert.ok(
-      second.activeTools.some((name) => OPERATION_NAMES.includes(name)),
-      "loader did not activate document operations",
     );
   } finally {
     await rm(outputDir, { recursive: true, force: true });
   }
 });
 
-test("activation ownership keeps the bridge and registry from bypassing permission", async () => {
-  const bridgeSource = await readFile(join(AGENT_DIR, "extensions/document-analysis-bridge.ts"), "utf8");
+test("activation ownership keeps the registry from bypassing permission", async () => {
   const activationSource = await readFile(join(AGENT_DIR, "lib/tool-activation.ts"), "utf8");
   const permissionSource = await readFile(join(AGENT_DIR, "local-packages/pi-permission-system/src/index.ts"), "utf8");
-  assert.doesNotMatch(bridgeSource, /setActiveTools/);
   assert.doesNotMatch(activationSource, /setActiveTools/);
   assert.match(permissionSource, /originalSetActiveTools/);
   assert.match(permissionSource, /registerToolActivationReconciler/);

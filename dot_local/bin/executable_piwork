@@ -1006,13 +1006,14 @@ def cmd_browse():
     s = sess_map[chosen_sess_label]
     if s.get("agent") == "claude":
         action = gum_choose(
-            ["▶ Resume with claude", "▶ Resume with claudebeta (Stata)", "📁 Move to another folder"],
+            ["▶ Resume with claude", "▶ Resume with claude-zotero", "▶ Resume with claude-beta (Zotero + Stata)", "📁 Move to another folder"],
             header=f"Action for: {s['title'][:40]}",
         )
         if not action:
             return
         if "Resume with claude" in action:
-            launcher = "claudebeta" if "claudebeta" in action else "claude"
+            launcher = ("claude-beta" if "claude-beta" in action
+                        else "claude-zotero" if "claude-zotero" in action else "claude")
             cwd, cmd_str = claude_resume_command(s["path"], launcher)
             os.chdir(cwd if os.path.isdir(cwd) else os.path.expanduser("~"))
             os.execvp("zsh", ["zsh", "-ic", cmd_str])

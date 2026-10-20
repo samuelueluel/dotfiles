@@ -9,17 +9,18 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 - Desktop: Niri on Wayland, zsh, and Ghostty.
 - Main tools include Zed, Yazi, Zen Browser, Obsidian, Dropbox, Zotero, Stata, MPD, and rmpc.
 - Launchers (zsh functions; all run unsandboxed on the host with the working-state plugin):
-  - `claude`: the default; no Stata.
-  - `claudebeta`: adds the Stata MCP server and skills plus the research prompt. Use it for Stata execution and empirical data work.
-  - `claudefam`: adds the `turbovault_family` MCP server for `~/Family-Vault/`.
+  - `claude`: the default; no Stata or Zotero.
+  - `claude-zotero`: adds the Zotero MCP server and Zotero skills.
+  - `claude-beta`: the Zotero suite plus the Stata MCP server and skills and the research prompt. Use it for Stata execution and empirical data work.
+  - `claude-fam`: adds the `turbovault_family` MCP server for `~/Family-Vault/`.
 - Pi is a separate agent for local models (`pi`, via the Lemonade server) and other cloud models (`pihat`). Pi and Claude Code share skills under `~/.agents/skills`, and `piwork` manages both agents' sessions. Shared skills may name Pi's tools (`turbovault_read_note`) or syntax (`/skill:name`); use the Claude Code equivalents (`mcp__turbovault__read_note`, `/name`).
 ## Routing
 
 - For operations on notes in `~/Dropbox/Sam-Obsidian-Vault/`, use the obsidian skill and TurboVault MCP. Custom CSS and plugins under `.obsidian/` are managed directly.
-- For notes in `~/Family-Vault/`, use only the `turbovault_family` MCP server, which exists only in sessions Samuel started with `claudefam`. Before the first family note operation, verify its `get_vault_context` reports only `family` at `~/Family-Vault/` as the active vault; stop if it does not. Never access its notes through filesystem tools, never substitute the personal vault, and when the server is absent, say so instead of working around it.
+- For notes in `~/Family-Vault/`, use only the `turbovault_family` MCP server, which exists only in sessions Samuel started with `claude-fam`. Before the first family note operation, verify its `get_vault_context` reports only `family` at `~/Family-Vault/` as the active vault; stop if it does not. Never access its notes through filesystem tools, never substitute the personal vault, and when the server is absent, say so instead of working around it.
 - A general request involving notes, files, folders, or organization does not imply Obsidian unless Samuel names Obsidian, refers to the vault, or provides a vault path.
 - When Samuel says "remember this" or "save this," use TurboVault to check once for an existing topic-matching note in `02_Memories/`. Append when appropriate; otherwise create one. Claude Code's auto-memory is disabled; never save preferences or facts anywhere on your own initiative.
-- Query Zotero MCP tools or search the local library only when Samuel explicitly refers to Zotero, his library, a collection, or stored papers. General academic, literature, and citation questions do not by themselves imply querying the local library.
+- Query Zotero MCP tools or search the local library only when Samuel explicitly refers to Zotero, his library, a collection, or stored papers. General academic, literature, and citation questions do not by themselves imply querying the local library. Zotero tools and skills exist only in `claude-zotero` and `claude-beta` sessions; when they are absent, say so and suggest resuming with one of those launchers.
 - For a local file outside Zotero (PDF, scan, image, office document), use the document-reading skill.
 
 ## System and Configuration

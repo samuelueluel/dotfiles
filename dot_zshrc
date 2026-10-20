@@ -201,37 +201,28 @@ serve-autocomplete() {
 }
 alias stop-autocomplete='ramalama stop coder'
 
-# Serve an embedder model on the iGPU alongside the main model and autocomplete
-EMBED_MODEL="hf://Qwen/Qwen3-Embedding-8B-GGUF:Q5_K_M"  # Q5_K_M since 2026-08-11: drift≈Q8 (cos 0.999) at 5.42 GB vs 8.05 GB; Q4_K_M hurt embedding quality
-serve-embedder() {
-  echo "Pulling latest $RAMA_IMG …"
-  podman pull "$RAMA_IMG"
-  ramalama stop embedder 2>/dev/null
-  local i=0
-  while ss -tln 2>/dev/null | grep -q ':8082 ' && (( i < 30 )); do sleep 0.5; (( i++ )); done
-  ramalama serve -d -n embedder -p 8082 --image "$RAMA_IMG" --ctx-size 4096 --runtime-args="--embedding --parallel 1 -fa on -b 2048 -ub 2048 --no-mmap --direct-io" "$EMBED_MODEL" \
-    && echo "▶ serving embedder (parallel 1, FA on) at http://localhost:8082/v1"
+# Embedder (:8082) and reranker (:8083) are served on demand by Lemonade since
+# 2026-10-16, on the halo-box Vulkan build, behind lemonade-embed-proxy.service.
+# The proxy keeps the client-facing model names fixed (zotero-mcp drops its index
+# if its configured model_name changes), loads a model on first request when
+# >=16 GiB is free, and unloads it after 15 min idle. No manual start is needed.
+# Lemonade models: user.Qwen3-Embedding-8B-Q5 (Qwen/Qwen3-Embedding-8B-GGUF:Q5_K_M,
+# ctx 4096) and user.bge-reranker-v2-m3-Q8 (gpustack/bge-reranker-v2-m3-GGUF:Q8_0,
+# ctx 8192, -ub/-b 8192 for full-context query+doc pairs).
+_embed_proxy_info() {
+  echo "Embedder/reranker load on demand via Lemonade (lemonade-embed-proxy.service on :8082/:8083)."
+  systemctl --user --no-pager status lemonade-embed-proxy.service | head -3
 }
-alias stop-embedder="ramalama stop embedder"
-
-# Cross-encoder reranker for zotero semantic search (bge-reranker-v2-m3, Q8_0).
-# llama-server --reranking exposes the OpenAI-compatible /v1/rerank endpoint; the
-# zotero-mcp HTTP reranker patch calls it (semantic_search.reranker.url in
-# ~/.config/zotero-mcp/config.json). Query-time only — no interaction with the
-# embedder or Lemonade. -ub 8192 -b 8192 is the PHYSICAL batch size matching
-# --ctx-size 8192: query+doc pairs up to full context (large tables / MinerU chunks)
-# without 500 "increase the physical batch size". Served id: gpustack/bge-reranker-v2-m3-GGUF
-RERANK_MODEL="hf://gpustack/bge-reranker-v2-m3-GGUF:Q8_0"
-serve-reranker() {
-  echo "Pulling latest $RAMA_IMG …"
-  podman pull "$RAMA_IMG"
-  ramalama stop reranker 2>/dev/null
-  local i=0
-  while ss -tln 2>/dev/null | grep -q ':8083 ' && (( i < 30 )); do sleep 0.5; (( i++ )); done
-  ramalama serve -d -n reranker -p 8083 --image "$RAMA_IMG" --ctx-size 8192 --runtime-args="--reranking --parallel 1 -fa on -ub 8192 -b 8192 --no-mmap --direct-io" "$RERANK_MODEL" \
-    && echo "▶ serving reranker (FA on, bge-reranker-v2-m3 Q8_0) at http://localhost:8083/v1/rerank"
+serve-embedder() { _embed_proxy_info; }
+serve-reranker() { _embed_proxy_info; }
+stop-embedder() {
+  curl -s -m 30 "http://127.0.0.1:13305/api/v1/unload" -H 'Content-Type: application/json' \
+    -d '{"model_name":"user.Qwen3-Embedding-8B-Q5"}'; echo
 }
-alias stop-reranker='ramalama stop reranker'
+stop-reranker() {
+  curl -s -m 30 "http://127.0.0.1:13305/api/v1/unload" -H 'Content-Type: application/json' \
+    -d '{"model_name":"user.bge-reranker-v2-m3-Q8"}'; echo
+}
 
 # Qwen3-VL-30B-A3B-Instruct UD-Q8_K_XL (unsloth dynamic quant, ~36 GB, MoE 3B active) for
 # figure schema extraction (zotero-vlm-enrich.py → :8084). MoE ~3B active → ~2× faster per
@@ -693,20 +684,28 @@ _pi_theme_args() {
 # --- LEMONADE HELPERS ---
 LEM_API="http://127.0.0.1:13305/api/v1"
 
-# lem-status: show all loaded models across every slot category, Ramalama, and active Pi sessions
+# lem-status: show all loaded models across every slot category, Ramalama, OCR pipelines, and active Pi sessions
 lem-status() {
-  local _coder_id _embedder_id _reranker_id _vlm_id
+  local _coder_id _embedder_id _reranker_id _vlm_id _zsurya_id _dsurya_id _zvlm_id
   _coder_id=$(curl -sf -m 2 "http://localhost:8081/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
   _embedder_id=$(curl -sf -m 2 "http://localhost:8082/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
   _reranker_id=$(curl -sf -m 2 "http://localhost:8083/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
   _vlm_id=$(curl -sf -m 2 "http://localhost:8084/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  # OCR pipelines: Zotero processing runs (zotero-surya :18090, zotero-vlm-rocm :18084)
+  # and doc-read's own Surya (doc-read-surya :18091, only while an ingest OCRs)
+  _zsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18090/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  _dsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18091/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  _zvlm_id=$(curl -sf -m 2 "http://127.0.0.1:18084/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
 
   python3 - \
     "$(curl -s -m 5 "$LEM_API/health" 2>/dev/null || true)" \
     "${_coder_id:-}" \
     "${_embedder_id:-}" \
     "${_reranker_id:-}" \
-    "${_vlm_id:-}" <<'PY'
+    "${_vlm_id:-}" \
+    "${_zsurya_id:-}" \
+    "${_dsurya_id:-}" \
+    "${_zvlm_id:-}" <<'PY'
 import sys, json, os, glob
 
 c_bold = "\033[1m"
@@ -792,9 +791,23 @@ def rama_fmt(val, port):
     return f"{c_dim}off{c_reset}      :{port}"
 
 print(f"  {c_dim}coder{c_reset}         {rama_fmt(coder, 8081)}")
-print(f"  {c_dim}embedder{c_reset}      {rama_fmt(embedder, 8082)}")
-print(f"  {c_dim}reranker{c_reset}      {rama_fmt(reranker, 8083)}")
+# :8082/:8083 answer via lemonade-embed-proxy; "active" means the proxy is up.
+# Whether the model is resident shows in the Lemonade section above.
+print(f"  {c_dim}embedder{c_reset}      {rama_fmt(embedder, 8082)}  {c_dim}(proxy → Lemonade){c_reset}")
+print(f"  {c_dim}reranker{c_reset}      {rama_fmt(reranker, 8083)}  {c_dim}(proxy → Lemonade){c_reset}")
 print(f"  {c_dim}vlm{c_reset}           {rama_fmt(vlm, 8084)}")
+
+print()
+
+# 3. OCR pipelines (load on demand, stop when their run ends)
+zsurya = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
+dsurya = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else ""
+zvlm = sys.argv[8] if len(sys.argv) > 8 and sys.argv[8] else ""
+active = sum(bool(x) for x in (zsurya, dsurya, zvlm))
+banner("OCR pipelines", f"{active} loaded" if active else "idle")
+print(f"  {c_dim}surya zotero{c_reset}  {rama_fmt(zsurya, 18090)}")
+print(f"  {c_dim}surya docread{c_reset} {rama_fmt(dsurya, 18091)}")
+print(f"  {c_dim}vlm zotero{c_reset}    {rama_fmt(zvlm, 18084)}")
 
 print()
 
@@ -1208,21 +1221,28 @@ claude() {
   CLAUDE_TTY="$(tty)" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 command claude --plugin-dir "$HOME/.claude/local-plugins/working-state" --plugin-dir "$HOME/.claude/local-plugins/figures" "$@"
 }
 
-# claudefam = claude + the turbovault_family MCP server (~/Family-Vault/).
+# claude-fam = claude + the turbovault_family MCP server (~/Family-Vault/).
 # The server is defined only in ~/.claude/mcp-family.json, so plain claude and
-# claudebeta never connect to it or list its tools. To bring it into a running
-# session, quit and run: claudefam --resume <session-id>
-claudefam() {
+# claude-beta never connect to it or list its tools. To bring it into a running
+# session, quit and run: claude-fam --resume <session-id>
+claude-fam() {
   claude --mcp-config "$HOME/.claude/mcp-family.json" "$@"
 }
 
-# claudebeta = Claude Code + Stata MCP/skills + research prompt
+# claude-zotero = claude + the Zotero MCP server and Zotero skills
+# (~/.claude/local-plugins/zotero). Plain claude carries no Zotero context.
+# To bring it into a running session, quit and run: claude-zotero --resume <id>
+claude-zotero() {
+  claude --plugin-dir "$HOME/.claude/local-plugins/zotero" "$@"
+}
+
+# claude-beta = Claude Code + Zotero suite + Stata MCP/skills + research prompt
 # (~/.claude/claudebeta-prompt.md; separate from Pi's APPEND_SYSTEM_BETA.md)
-claudebeta() {
+claude-beta() {
   local beta_prompt
   beta_prompt="$(<"$HOME/.claude/claudebeta-prompt.md")"
   printf '\033]2;ĉβ - %s\007' "${PWD##*/}"
-  CLAUDE_TTY="$(tty)" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 command claude --plugin-dir "$HOME/.claude/local-plugins/stata-beta" --plugin-dir "$HOME/.claude/local-plugins/working-state" --plugin-dir "$HOME/.claude/local-plugins/figures" --append-system-prompt "$beta_prompt" "$@"
+  CLAUDE_TTY="$(tty)" CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1 command claude --plugin-dir "$HOME/.claude/local-plugins/stata-beta" --plugin-dir "$HOME/.claude/local-plugins/zotero" --plugin-dir "$HOME/.claude/local-plugins/working-state" --plugin-dir "$HOME/.claude/local-plugins/figures" --append-system-prompt "$beta_prompt" "$@"
 }
 
 # --- LLM CODING BENCHMARK ---

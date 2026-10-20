@@ -95,7 +95,7 @@ def cmd_start(args) -> None:
     if running := active_surya_units():
         die(f"another Surya run is active: {running}")
     if not reachable("http://127.0.0.1:8082/v1/models"):
-        die("embedder :8082 is not answering; ask Samuel to start it (the index stage needs it)")
+        die("embedder :8082 is not answering; check lemonade-embed-proxy.service and Lemonade (the index stage needs it)")
     if not reachable("http://127.0.0.1:23119/api/"):
         print("warning: Zotero desktop local API (:23119) is not answering; item resolution may fail")
     known = chunk_counts(keys)

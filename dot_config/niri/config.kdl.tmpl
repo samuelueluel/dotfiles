@@ -162,6 +162,10 @@ animations {
 
     slowdown 1.3 // Slow down all animations by this factor. Values below 1 speed them up instead.
 
+    // Focus moves are instant; the minimap is the spatial reference.
+    workspace-switch { off; }
+    horizontal-view-movement { off; }
+
     // Active shader: circle  (switch with: niri-shader <name>)
     window-open {
         duration-ms 750
@@ -595,17 +599,17 @@ binds {
     // -----------------------------------
 
     Mod+W { spawn "niri-nav" "focus-workspace-up"; }
-    Mod+A { spawn "niri-nav" "focus-column-left"; }
+    Mod+A { spawn "niri-nav" "focus-column-left-or-last"; }
     Mod+S { spawn "niri-nav" "focus-workspace-down"; }
-    Mod+D { spawn "niri-nav" "focus-column-right"; }
+    Mod+D { spawn "niri-nav" "focus-column-right-or-first"; }
 
     Mod+Alt+W { spawn "niri-nav" "focus-window-up-or-bottom"; }
     Mod+Alt+S { spawn "niri-nav" "focus-window-down-or-top"; }
 
-    Mod+Up    { focus-workspace-up; }
-    Mod+Left  { focus-column-left; }
-    Mod+Down  { focus-workspace-down; }
-    Mod+Right { focus-column-right; }
+    Mod+Up    { spawn "niri-nav" "focus-workspace-up"; }
+    Mod+Left  { spawn "niri-nav" "focus-column-left-or-last"; }
+    Mod+Down  { spawn "niri-nav" "focus-workspace-down"; }
+    Mod+Right { spawn "niri-nav" "focus-column-right-or-first"; }
 
     //Mod+I hotkey-overlay-title="Toggle focus mode (wallpaper + centering + opacity)" repeat=false { spawn "niri-mode-toggle"; }
     // NOTE: niri-tile-toggle script is fragile — it hardcodes gap/border values. Update the script if gaps or borders change in this config.

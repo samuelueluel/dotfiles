@@ -1,0 +1,12 @@
+[Unit]
+Description=Fixed-name proxy for Lemonade embedder (8082) and reranker (8083)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/bin/lemonade-embed-proxy
+Environment=EMBED_PROXY_MIN_FREE_GIB=16
+Environment=EMBED_PROXY_IDLE_SECS=900
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

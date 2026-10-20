@@ -4,8 +4,8 @@
 
 ## Service Gating & Invariants
 
-- **Embedder (`127.0.0.1:8082`):** Quantized embedding model loaded into unified RAM. Ask Samuel to run `serve-embedder`; **never auto-start**.
-- **Reranker (`127.0.0.1:8083`):** Mandatory for semantic evidence and fail-closed. If down, ask Samuel to run `serve-reranker`, then retry. Never substitute unranked results or remote models.
+- **Embedder (`127.0.0.1:8082`) and reranker (`127.0.0.1:8083`):** Served on demand by Lemonade through `lemonade-embed-proxy.service`, which loads each model on its first request when at least 16 GiB is free and unloads it after 15 minutes idle. Nothing needs starting. The reranker is mandatory for semantic evidence and fail-closed; never substitute unranked results or remote models.
+- **Embedding-model guard (since `samuel-v0.11.0.28`):** The model that built the index is recorded in `chroma_db/zotero-mcp-embedding-model.json`. A changed `model_name` or provider raises `EmbeddingModelMismatchError` and leaves the index untouched; restore the previous settings. Never set `ZOTERO_MCP_ALLOW_MODEL_RESET=1`: it discards the index for a days-long re-embed and is Samuel's decision alone.
 - **Zotero Desktop (`127.0.0.1:23119`):** Required for metadata writes, CSL exports, and live full-text extraction. Read-only vector search works without Desktop (omitting live title/creator metadata).
 - **Live semantic tag filters:** Require readable local SQLite. After Zotero writes or sync, close Desktop and allow WAL checkpointing before relying on changed tags or item types; never retry without the supplied filter.
 - **Pipeline Surya OCR (`127.0.0.1:18090`, container `zotero-surya`) and Qwen VLM (`127.0.0.1:18084`, `zotero-vlm-rocm.sh`):** Started and stopped by the processing batch itself, one at a time. Neither should be running outside a processing run; if one is left over after a crash, stop only that container. The shared `serve-vlm` on `:8084` is not part of the pipeline.
@@ -14,10 +14,12 @@
 
 | Error Message | Root Cause | Remediation |
 |---|---|---|
-| `Semantic search error: Connection error.` | Embedder `:8082` down | Ask Samuel to run `serve-embedder`; retry once port answers. |
+| `Semantic search error: Connection error.` | Embedder proxy `:8082` down, or Lemonade unreachable | Check `systemctl --user status lemonade-embed-proxy` and Lemonade health; report to Samuel rather than restarting services. |
+| `memory guard: … GiB available` (HTTP 503) | Too little free memory to load the embedder or reranker | Tell Samuel memory is low; retry after his heavy job finishes. |
+| `EmbeddingModelMismatchError` | Configured embedding model differs from the one that built the index | Restore the previous `model_name`/provider in `config.json`; never reset the index without Samuel. |
 | `Error enriching result for item <key>: Connection refused` | Zotero Desktop not running | Ask Samuel to open Zotero Desktop. (If Samuel authorizes offline work, use SQLite fallback; writes and live full text remain unavailable). |
 | `HTTP 500` from `localhost:23119` metadata/enrichment | Zotero Desktop local API wedged | Ask Samuel to restart Zotero Desktop, then retry. |
-| `Local reranker endpoint failed` / `HTTP reranker error` | Reranker `:8083` down | Ask Samuel to run `serve-reranker`, then retry. |
+| `Local reranker endpoint failed` / `HTTP reranker error` | Reranker proxy `:8083` down, Lemonade unreachable, or memory guard | Check `systemctl --user status lemonade-embed-proxy`; report to Samuel, then retry. |
 | Semantic results omit `Rerank` field | Stale service process or incomplete patch | Treat results as discovery-only; restart/repair service before citing evidence. |
 | Audit schema exposes `check_mode`, or audit returns `CHECKER_UNAVAILABLE` / `CHECKER_SKIPPED` | Legacy checker-based audit release is still deployed | Stop the requested audit without spending the repair rerun and report the capability problem. If Samuel authorizes service repair, reinstall the current pinned fork release, restart `zotero-mcp.service`, and confirm the live schema is deterministic-only. |
 | Audit returns `QUOTE_NOT_FOUND` | The submitted quote is not an exact normalized substring; common causes are reconstructed column text, omitted parentheticals/layout labels, OCR repair, or changed line-ending hyphenation | Reuse the exact successful query and copy a shorter exact contiguous source substring. Permit one targeted page/sidecar read within the repair budget. Do not infer that the paper lacks the claim. |

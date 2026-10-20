@@ -124,7 +124,7 @@ Use one citation marker for several values from the same tightly bounded result 
 
 - Missing sidecars or inaccessible attachments are access limitations, not negative findings.
 - A no-match on partial PDF text coverage cannot establish absence.
-- If the embedder or reranker is unavailable, report the specific service limitation; never start it automatically.
+- The embedder and reranker load on demand through `lemonade-embed-proxy.service`. If either is unavailable (proxy down, Lemonade unreachable, or the 16 GiB memory guard), report the specific service limitation; never restart services yourself.
 - Infrastructure repair belongs to `zotero-pipeline`.
 - Full-document, every-item extraction belongs to `zotero-extract` only when explicitly requested.
 
