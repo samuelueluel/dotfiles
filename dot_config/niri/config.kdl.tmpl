@@ -77,6 +77,7 @@ output "HDMI-A-1" {
 output "eDP-1" {
     scale 1.25 // Niri default for this screen, 1536x864 logical
     position x=192 y=1080 // 192 centers the 1536px laptop screen under the 1920px TV screen
+    variable-refresh-rate on-demand=true // only while a window rule asks for it (fullscreen, see WINDOW RULES)
 }
 
 // ============================================================
@@ -267,6 +268,12 @@ debug {
 window-rule {
     geometry-corner-radius 1
     clip-to-geometry true
+}
+
+// --- Variable refresh rate: only while a window is fullscreen ---
+
+window-rule {
+    variable-refresh-rate "fullscreen-only"
 }
 
 // --- Workspace Assignments and Proportions ---
@@ -468,6 +475,8 @@ window-rule {
     match app-id="zen-personal"
     match app-id="zen-work"
     match app-id="^mpv$"
+    match app-id="^steam_app_" // games, including through GE-Proton
+    match app-id="^gamescope$"
     //match is-floating=true
     opacity 1.0
 }
