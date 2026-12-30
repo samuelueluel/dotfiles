@@ -460,7 +460,17 @@
       "apiKey": "dummy",
       "compat": {
         "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingFormat": "chat-template",
+        "chatTemplateKwargs": {
+          "enable_thinking": {
+            "$var": "thinking.enabled"
+          },
+          "reasoning_effort": {
+            "$var": "thinking.effort",
+            "omitWhenOff": true
+          }
+        }
       },
       "models": [
         {
@@ -468,14 +478,64 @@
           "name": "Qwen3.8 Flash Next | Q4",
           "reasoning": true,
           "contextWindow": 262144,
-          "maxTokens": 131072
+          "maxTokens": 131072,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": null,
+            "xhigh": "xhigh",
+            "max": null
+          },
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 0.0
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
+          }
         },
         {
           "id": "UD-IQ4_XS",
           "name": "Qwen3.8 Flash Next | IQ4_XS",
           "reasoning": true,
           "contextWindow": 262144,
-          "maxTokens": 131072
+          "maxTokens": 131072,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": "medium",
+            "high": null,
+            "xhigh": "xhigh",
+            "max": null
+          },
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 0.0
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
+          }
         }
       ]
     },
@@ -507,12 +567,21 @@
           },
           "thinkingLevelMap": {
             "off": "off",
-            "minimal": "low",
+            "minimal": null,
             "low": "low",
-            "medium": "high",
+            "medium": null,
             "high": "high",
             "xhigh": "xhigh",
-            "max": "xhigh"
+            "max": null
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
           }
         },
         {
@@ -534,12 +603,21 @@
           },
           "thinkingLevelMap": {
             "off": "none",
-            "minimal": "minimal",
+            "minimal": null,
             "low": "low",
             "medium": "medium",
-            "high": "high",
+            "high": null,
             "xhigh": "xhigh",
-            "max": "xhigh"
+            "max": null
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
           }
         },
         {
@@ -561,12 +639,21 @@
           },
           "thinkingLevelMap": {
             "off": "none",
-            "minimal": "minimal",
+            "minimal": null,
             "low": "low",
             "medium": "medium",
-            "high": "high",
+            "high": null,
             "xhigh": "xhigh",
-            "max": "xhigh"
+            "max": null
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
           }
         },
         {
@@ -588,12 +675,21 @@
           },
           "thinkingLevelMap": {
             "off": "none",
-            "minimal": "minimal",
+            "minimal": null,
             "low": "low",
             "medium": "medium",
-            "high": "high",
+            "high": null,
             "xhigh": "xhigh",
-            "max": "xhigh"
+            "max": null
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
           }
         },
         {
@@ -615,12 +711,21 @@
           },
           "thinkingLevelMap": {
             "off": "none",
-            "minimal": "minimal",
+            "minimal": null,
             "low": "low",
             "medium": "medium",
-            "high": "high",
+            "high": null,
             "xhigh": "xhigh",
-            "max": "xhigh"
+            "max": null
+          },
+          "samplingParamsByThinkingLevel": {
+            "off": {
+              "temperature": 0.7,
+              "top_p": 0.8,
+              "top_k": 20,
+              "min_p": 0.0,
+              "presence_penalty": 1.5
+            }
           }
         }
       ]

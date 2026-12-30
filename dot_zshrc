@@ -869,7 +869,8 @@ _halogen_healthy() {
 }
 
 # Resolve the thinking level recorded in a launch-time state file: the level
-# encoded in the model spec ("provider/model:level"), else the configured default.
+# encoded in the model spec ("provider/model:level"), else Pi's per-model default
+# (modelThinkingLevels), else the general default.
 _pi_model_thinking() {
   local level="${1##*:}"
   case "$level" in
@@ -877,7 +878,7 @@ _pi_model_thinking() {
   esac
   if command -v jq >/dev/null 2>&1 && [[ -r "$HOME/.pi/agent/settings.json" ]]; then
     local fallback
-    fallback=$(jq -r '.defaultThinkingLevel // empty' "$HOME/.pi/agent/settings.json" 2>/dev/null)
+    fallback=$(jq -r --arg m "$1" '.modelThinkingLevels[$m] // .defaultThinkingLevel // empty' "$HOME/.pi/agent/settings.json" 2>/dev/null)
     [[ -n "$fallback" ]] && { print -r -- "$fallback"; return }
   fi
   print -r -- default
@@ -900,33 +901,7 @@ _pi_local_model_scope() {
 
 # Keep the historical helper name for pi/beta callers while sharing the
 # exact same loader implementation.
-_lem_preload() {
-  local _lem_state_file _lem_status=1 _lem_thinking=""
-  _lem_state_file=$(mktemp "${TMPDIR:-/tmp}/pi-lemonade-thinking.XXXXXX") || return 1
-  chmod 600 "$_lem_state_file" 2>/dev/null || true
-  unset PI_LOCAL_THINKING_LEVEL
-
-  {
-    LEM_THINKING_STATE_FILE="$_lem_state_file" command lem-load-model "$@"
-    _lem_status=$?
-  } always {
-    if (( _lem_status == 0 )); then
-      _lem_thinking="$(<"$_lem_state_file")"
-      case "$_lem_thinking" in
-        max|high|medium|low|off|on)
-          typeset -g PI_LOCAL_THINKING_LEVEL="$_lem_thinking"
-          ;;
-        *)
-          typeset -g PI_LOCAL_THINKING_LEVEL=unknown
-          ;;
-      esac
-    else
-      typeset -g PI_LOCAL_THINKING_LEVEL=unknown
-    fi
-    rm -f -- "$_lem_state_file"
-  }
-  return "$_lem_status"
-}
+_lem_preload() { command lem-load-model "$@"; }
 
 # The subagents extension reads PI_SUBAGENTS_MAX_CONCURRENT at session start
 # and uses it to override the fallback in ~/.pi/agent/subagents.json for that
@@ -954,7 +929,6 @@ pi() {
       [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
       command halogen ensure "$hal_variant" || return 1
       pi_model_id="$model_id"
-      typeset -g PI_LOCAL_THINKING_LEVEL=unknown
       model_flag="$pi_model_id"
       ;;
     *)
@@ -977,7 +951,7 @@ pi() {
 
   case "${go%%[ ]*}" in
     no)
-      printf 'type=pi\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=unsandboxed\n' "$model_flag" "${PI_LOCAL_THINKING_LEVEL:-unknown}" "${PWD##*/}" > "$_state_file"
+      printf 'type=pi\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=unsandboxed\n' "$model_flag" "$(_pi_model_thinking "$model_flag")" "${PWD##*/}" > "$_state_file"
       printf '\033]2;π - %s\007' "${PWD##*/}"
       { command pi --tui-mode fullscreen "${_PI_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$HOME/.pi/agent/mcp-adapter.json" --model "$model_flag" --models "$model_scope" "$@" } \
         always { rm -f "$_state_file"; unset PI_STATE_FILE; printf '\a' > /dev/tty }
@@ -998,7 +972,7 @@ pi() {
         echo "Error: level 3 requires a file path, not a directory."; return 1
       fi
 
-      printf 'type=pi\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "${PI_LOCAL_THINKING_LEVEL:-unknown}" "${abs_target##*/}" "$level" > "$_state_file"
+      printf 'type=pi\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "$(_pi_model_thinking "$model_flag")" "${abs_target##*/}" "$level" > "$_state_file"
       printf '\033]2;π - %s\007' "${abs_target##*/}"
       { pi-safe-${level} "${abs_target}" --tui-mode fullscreen "${_PI_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$HOME/.pi/agent/mcp-adapter.json" --model "$model_flag" --models "$model_scope" "${@:2}" } \
         always { rm -f "$_state_file"; unset PI_STATE_FILE; printf '\a' > /dev/tty }
@@ -1097,7 +1071,6 @@ beta() {
       [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
       command halogen ensure "$hal_variant" || return 1
       pi_model_id="$model_id"
-      typeset -g PI_LOCAL_THINKING_LEVEL=unknown
       model_flag="$pi_model_id"
       ;;
     *)

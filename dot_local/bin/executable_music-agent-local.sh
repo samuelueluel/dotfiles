@@ -48,7 +48,7 @@ PI_STATE_DIR="$HOME/.pi/running"
 mkdir -p "$PI_STATE_DIR"
 STATE_FILE="$PI_STATE_DIR/$$.state"
 export PI_STATE_FILE="$STATE_FILE"
-printf 'type=pi\nmodel=%s\nthinking=max\ncwd=Music\nsandbox=unsandboxed\n' \
+printf 'type=pi\nmodel=%s\nthinking=xhigh\ncwd=Music\nsandbox=unsandboxed\n' \
   "$model_flag" > "$STATE_FILE"
 trap 'rm -f "$STATE_FILE"' EXIT INT TERM
 

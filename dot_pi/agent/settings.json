@@ -2,6 +2,15 @@
   "defaultProvider": "openrouter-us",
   "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
   "defaultThinkingLevel": "medium",
+  "modelThinkingLevels": {
+    "halogen/halogen-qwen4-35b-a3b": "xhigh",
+    "halogen/halogen-qwen3.8-flash-next-ht43": "xhigh",
+    "halogen/halogen-qwen3.8-flash-next-iq4": "xhigh",
+    "halogen/halogen-qwen3.8-flash-next-q4xl": "xhigh",
+    "halogen/halogen-qwen3.8-flash-next": "xhigh",
+    "local/UD-Q4_K_XL": "xhigh",
+    "local/UD-IQ4_XS": "xhigh"
+  },
   "theme": "noctalia",
   "skills": [
     "/var/home/samuel/.agents/skills",
