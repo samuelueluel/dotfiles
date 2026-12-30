@@ -21,8 +21,8 @@
 - Music: Fix cover art filenames | music-fix-cover-names "/path/to/album"
 - Music: Extract embedded cover art | music-extract-covers "/path/to/album"
 
-- System: Lock screen | swaylock
-- System: Suspend & lock | systemctl suspend
+- System: Lock screen | noctalia msg session lock
+- System: Suspend & lock | noctalia msg session lock-and-suspend
 - System: Reboot | systemctl reboot
 - System: Power off | systemctl poweroff
 - System: Clean unused flatpaks | flatpak uninstall --unused
@@ -33,8 +33,6 @@
 - System: TuneD - Check active profile | tuned-adm active
 - System: Chezmoi | chezmoi
 - System: Tealdeer (tldr) | tldr
-- System: Waydroid status | waydroid status
-- System: Stop Waydroid session | waydroid session stop
 
 - TUI: Process monitor (btm) | btm
 - TUI: Network (wlctl) | wlctl
@@ -45,7 +43,7 @@
 - Website: Publish Canadian citizenship snapshot | ~/canadian-citizenship-site/update.sh
 - Website: Preview Canadian citizenship snapshot (no upload) | ~/canadian-citizenship-site/update.sh --check
 
-- Niri: Toggle debug view | niri msg action toggle-debug-view
+- Niri: Toggle debug tint | niri msg action toggle-debug-tint
 - Niri: IPC msg | niri msg
 
 - bootc: Check image status | sudo bootc status
@@ -65,9 +63,6 @@
 - AI: Piwork rename workspace folder | piwork rename
 - AI: Open Pi Workspaces in Television | tv "Workspaces (Pi)"
 
-- AI: Select cptr Pi model (gum menu) | pi-cptr-model
-- AI: Show selected cptr Pi model | pi-cptr-model show
-- AI: List cptr Pi models | pi-cptr-model list
 - AI: Lemonade status (loaded models + slots) | lem-status
 - AI: Lemonade unload all models | lem-unload
 - AI: Lemonade logs (downloads / activity) | podman logs --tail 20 lemonade
@@ -75,13 +70,13 @@
 - AI: Halogen status | halogen status
 - AI: Halogen start | halogen start
 - AI: Halogen ensure (wait for health) | halogen ensure
+- AI: Halogen load Qwen4-35B (small, fast) | halogen ensure qwen4
+- AI: Halogen load Flash-Next HT43 | halogen ensure ht43
 - AI: Halogen stop | halogen stop
 
-- AI: Serve vector embedder (background) | serve-embedder
-- AI: Stop vector embedder | stop-embedder
-- AI: Serve reranker (background) | serve-reranker
-- AI: Stop reranker | stop-reranker
-- AI: Stop all ramalama models | ramalama stop --all
+- AI: Embedder/reranker status (load on demand) | systemctl --user status lemonade-embed-proxy.service
+- AI: Unload embedder | stop-embedder
+- AI: Unload reranker | stop-reranker
 
 - Stata: Open Stata GUI (detached) | xstata-mp 2>/dev/null & disown
 - Stata: Start Stata in tmux session | stata-start
