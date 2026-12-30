@@ -2,10 +2,9 @@
 # Shared local-model picker for pi, beta, and dedicated local agents.
 #
 # One grouped, single-column menu that always fits on one page. Rows are
-# grouped by base model (finetunes stay adjacent to their base family) and
-# pin the execution backend as a column, so callers never need a separate
-# backend menu: halo rows emit "<canonical-id>@halo-vulkan" / "@halo-rocm"
-# and every other row emits the canonical Lemonade model ID.
+# grouped by engine. Two
+# engines exist: Halogen (halogen/* IDs) and Lemonade's halo-box Vulkan
+# llama.cpp (bare Lemonade model IDs).
 set -euo pipefail
 
 usage() {
@@ -16,25 +15,17 @@ Usage:
   pi-pick-local-model --canonical-only
 
 Choose or validate a local model using the same model IDs as pi.
-Halo rows carry an @halo-vulkan / @halo-rocm backend suffix.
---canonical-only omits halo/halogen variant rows (benchmark canonical set).
+--canonical-only lists Lemonade models only (benchmark set).
 EOF
 }
 
 is_valid_model() {
   case "$1" in
-    Qwen3.8-27B-Q4|Qwen3.8-27B-Q6|\
-    Qwen3.8-27B-Q4@halo-vulkan|Qwen3.8-27B-Q4@halo-rocm|\
-    Qwen3.8-27B-Q6@halo-vulkan|Qwen3.8-27B-Q6@halo-rocm|\
-    Signal-3.8-27B-AP-Q4_K_XL|\
-    UD-Q4_K_XL|UD-Q4_K_XL@halo-vulkan|UD-Q4_K_XL@halo-rocm|\
-    strix/strix-qwen3.8-flash-next|\
-    UD-IQ4_XS|UD-IQ4_XS@halo-vulkan|UD-IQ4_XS@halo-rocm|\
+    UD-Q4_K_XL|UD-IQ4_XS|\
     halogen/halogen-qwen3.8-flash-next|\
     halogen/halogen-qwen3.8-flash-next-w4b|\
     halogen/halogen-qwen3.8-flash-next-iq4|\
-    halogen/halogen-qwen3.8-flash-next-q4xl|\
-    Qwen3.6-MoE-35B-Q8|Tiel-Coder-35B-A3B-MTP-Q8)
+    halogen/halogen-qwen3.8-flash-next-q4xl)
       return 0
       ;;
     *)
@@ -67,55 +58,25 @@ export GUM_CHOOSE_CURSOR_FOREGROUND="#1AAAD4"
 export GUM_CHOOSE_SELECTED_FOREGROUND="#1AAAD4"
 export GUM_CHOOSE_HEADER_FOREGROUND="#DA9E8A"
 
-# Row registry: key | base model | quant | backend, grouped by base model.
-# Halogen and Flash-Next lead the menu (W4B native in first place, then IQ4 XS,
-# followed by the Lemonade/Strix Flash-Next variants). Signal (Qwen3.8-27B
-# finetune) sits with the dense family; Tiel (Qwen3.6 finetune) sits with
-# the MoE family. canonical=1 rows form the --canonical-only benchmark set
-# (current-path backends only).
-_keys=(halogen-w4b halogen-iq4 halogen-q4xl \
-       flash38-next flash38-next-hv flash38-next-hr flash38-strix flash38-iq4 flash38-iq4-hv flash38-iq4-hr \
-       dense38-q4 dense38-q4-hv dense38-q4-hr dense38-q6 dense38-q6-hv dense38-q6-hr \
-       signal38-q4xl \
-       moe-q8 tiel-q8)
-_models=("Halogen Flash-Next" "Halogen Flash-Next" "Halogen Flash-Next" \
-         "Qwen3.8 Flash-Next" "Qwen3.8 Flash-Next" "Qwen3.8 Flash-Next" "Qwen3.8 Flash-Next" \
-         "Qwen3.8 Flash-Next" "Qwen3.8 Flash-Next" "Qwen3.8 Flash-Next" \
-         "Qwen3.8 Dense 27B" "Qwen3.8 Dense 27B" "Qwen3.8 Dense 27B" \
-         "Qwen3.8 Dense 27B" "Qwen3.8 Dense 27B" "Qwen3.8 Dense 27B" \
-         "Signal 3.8 27B" \
-         "Qwen3.6 MoE 35B" "Tiel Coder 35B")
-_quants=(W4B UD-IQ4_XS UD-Q4_K_XL \
-         UD-Q4_K_XL UD-Q4_K_XL UD-Q4_K_XL UD-Q4_K_XL UD-IQ4_XS UD-IQ4_XS UD-IQ4_XS \
-         UD-Q4_K_XL UD-Q4_K_XL UD-Q4_K_XL UD-Q6_K_XL UD-Q6_K_XL UD-Q6_K_XL \
-         AP-Q4_K_XL \
-         UD-Q8_K_XL UD-Q8_K_XL)
-_backends=(halogen halogen halogen \
-           nathan-vulkan halo-vulkan halo-rocm halo-rocm-kyuz0 nathan-vulkan halo-vulkan halo-rocm \
-           nathan-vulkan halo-vulkan halo-rocm nathan-vulkan halo-vulkan halo-rocm \
-           halo-vulkan \
-           nathan-vulkan nathan-vulkan)
-_ids=(halogen/halogen-qwen3.8-flash-next-w4b halogen/halogen-qwen3.8-flash-next-iq4 halogen/halogen-qwen3.8-flash-next-q4xl \
-      UD-Q4_K_XL "UD-Q4_K_XL@halo-vulkan" "UD-Q4_K_XL@halo-rocm" "strix/strix-qwen3.8-flash-next" \
-      UD-IQ4_XS "UD-IQ4_XS@halo-vulkan" "UD-IQ4_XS@halo-rocm" \
-      Qwen3.8-27B-Q4 "Qwen3.8-27B-Q4@halo-vulkan" "Qwen3.8-27B-Q4@halo-rocm" \
-      Qwen3.8-27B-Q6 "Qwen3.8-27B-Q6@halo-vulkan" "Qwen3.8-27B-Q6@halo-rocm" \
-      Signal-3.8-27B-AP-Q4_K_XL \
-      Qwen3.6-MoE-35B-Q8 Tiel-Coder-35B-A3B-MTP-Q8)
-_canonical=(0 0 0 \
-            1 0 0 0 1 0 0 \
-            1 0 0 1 0 0 1 \
-            1 1)
+# Row registry: key | base model | quant | engine | ID, grouped by engine.
+_registry=(
+  "halogen-w4b|Halogen Flash-Next|W4B|halogen|halogen/halogen-qwen3.8-flash-next-w4b"
+  "halogen-iq4|Halogen Flash-Next|UD-IQ4_XS|halogen|halogen/halogen-qwen3.8-flash-next-iq4"
+  "halogen-q4xl|Halogen Flash-Next|UD-Q4_K_XL|halogen|halogen/halogen-qwen3.8-flash-next-q4xl"
+  "flash38-next|Qwen3.8 Flash-Next|UD-Q4_K_XL|halo-vulkan|UD-Q4_K_XL"
+  "flash38-iq4|Qwen3.8 Flash-Next|UD-IQ4_XS|halo-vulkan|UD-IQ4_XS"
+)
 
 W_KEY=15 W_MODEL=18 W_QUANT=10
 rows=()
-shown=()
-for i in "${!_keys[@]}"; do
-  (( canonical_only && ! ${_canonical[$i]} )) && continue
+ids=()
+for entry in "${_registry[@]}"; do
+  IFS='|' read -r key model quant engine id <<<"$entry"
+  (( canonical_only )) && [[ "$engine" == halogen ]] && continue
   printf -v row '%-*s  %-*s  %-*s  %s' \
-    "$W_KEY" "${_keys[$i]}" "$W_MODEL" "${_models[$i]}" "$W_QUANT" "${_quants[$i]}" "${_backends[$i]}"
+    "$W_KEY" "$key" "$W_MODEL" "$model" "$W_QUANT" "$quant" "$engine"
   rows+=("$row")
-  shown+=("$i")
+  ids+=("$id")
 done
 
 # Explicit height keeps the whole menu on one page in one column; gum choose
@@ -124,7 +85,7 @@ choice=$(gum choose --header "select model" --height "${#rows[@]}" "${rows[@]}")
 
 for j in "${!rows[@]}"; do
   if [[ "$choice" == "${rows[$j]}" ]]; then
-    printf '%s\n' "${_ids[${shown[$j]}]}"
+    printf '%s\n' "${ids[$j]}"
     exit 0
   fi
 done

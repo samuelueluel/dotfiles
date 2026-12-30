@@ -413,8 +413,11 @@ def model_is_draft_only(model: dict[str, Any]) -> bool:
     return bool(draft_marker and not args)
 
 
+# --halo-draft is the dispatch wrapper's name for --spec-draft-model, which
+# Lemonade 2026.52 rejects in llamacpp_args.
 SPEC_VALUE_NAMES = {
     "--spec-type",
+    "--halo-draft",
     "--spec-draft-model",
     "-md",
     "--spec-draft-n-max",
@@ -447,9 +450,7 @@ EXTERNAL_MTP_PROFILES: dict[str, dict[str, Any]] = {
 
 # Models in this set contain their MTP layers in the target GGUF and therefore
 # do not need --spec-draft-model when switching from an off registry recipe.
-EMBEDDED_MTP_MODELS = {
-    "Tiel-Coder-35B-A3B-MTP-Q8",
-}
+EMBEDDED_MTP_MODELS: set[str] = set()
 
 
 def spec_method(tokens: list[str]) -> str:
@@ -482,7 +483,7 @@ def apply_spec_overrides(
     requested = requested.lower()
     current = spec_method(tokens)
     profile = EXTERNAL_MTP_PROFILES.get(model_id)
-    canonical_draft = option_value(tokens, {"--spec-draft-model", "-md"})
+    canonical_draft = option_value(tokens, {"--halo-draft", "--spec-draft-model", "-md"})
 
     # An explicit MTP request should be safe to use from the command line.  If
     # the registry recipe is off, fill only the missing Flash Next profile
@@ -516,7 +517,7 @@ def apply_spec_overrides(
             spec_type = "draft-mtp,ngram-mod" if requested == "mtp-ngram" else f"draft-{requested}"
             result.extend(["--spec-type", spec_type])
             if draft_model:
-                result.extend(["--spec-draft-model", draft_model])
+                result.extend(["--halo-draft", draft_model])
             elif requested not in {"mtp", "mtp-ngram"}:
                 raise BenchmarkError(
                     f"cannot change this model from canonical {current} to {requested} "
@@ -528,7 +529,7 @@ def apply_spec_overrides(
         )
 
     if draft_model and requested != "off" and (requested == "canonical" or current == requested):
-        result = set_option(result, "--spec-draft-model", draft_model)
+        result = set_option(result, "--halo-draft", draft_model)
     if requested != "off" and (n_max is not None or n_min is not None or p_min is not None or p_split is not None or adaptive):
         if spec_method(result) == "off":
             raise BenchmarkError("speculative settings were supplied while speculation is off")
@@ -601,7 +602,7 @@ def summarize_spec(tokens: list[str]) -> str:
         return "off"
     n_max = option_value(tokens, {"--spec-draft-n-max"})
     n_min = option_value(tokens, {"--spec-draft-n-min"})
-    draft = option_value(tokens, {"--spec-draft-model", "-md"})
+    draft = option_value(tokens, {"--halo-draft", "--spec-draft-model", "-md"})
     details = [method]
     if n_max:
         details.append(f"n-max={n_max}")
@@ -616,16 +617,8 @@ def summarize_spec(tokens: list[str]) -> str:
 
 def infer_engine(tokens: list[str], backend: str) -> str:
     """Name the actual dispatch path, not just Lemonade's generic recipe."""
-    if has_flag(tokens, "--force-halo-vulkan"):
-        return "Halo Vulkan"
-    if has_flag(tokens, "--force-halo-rocm"):
-        return "Halo ROCm/HIP"
-    if has_flag(tokens, "--force-rocm"):
-        return "Gaetan ROCm/HIP"
-    if has_flag(tokens, "--force-vulkan"):
-        return "Nathan Vulkan"
     if (backend or "").lower() == "vulkan":
-        return "Nathan Vulkan"
+        return "Halo Vulkan"
     return backend or "default"
 
 
@@ -1475,47 +1468,15 @@ def collect_report_environment() -> dict[str, str]:
     }
 
 
-def engine_binary_path(engine: str) -> str:
-    low = engine.lower()
-    if "halo" in low and "vulkan" in low:
-        return "/opt/lemonade/llama/halo-vulkan/bin/llama-server-real"
-    if "halo" in low and "rocm" in low:
-        return "/opt/lemonade/llama/halo-rocm/llama-server"
-    if "rocm" in low:
-        return "/opt/lemonade/llama/rocm/llama-server"
-    return "/opt/lemonade/llama/vulkan/bin/llama-server-real"
-
-
-def expected_runtime_paths(engine: str) -> tuple[str, ...]:
-    low = engine.lower()
-    if "halo" in low and "vulkan" in low:
-        return ("/opt/lemonade/llama/halo-vulkan/bin/llama-server-real",)
-    if "halo" in low and "rocm" in low:
-        return (
-            "/opt/lemonade/llama/halo-rocm/llama-server",
-            "/opt/lemonade/llama/halo-rocm/ld-linux-x86-64.so.2",
-        )
-    if "rocm" in low:
-        return ("/opt/lemonade/llama/rocm/llama-server",)
-    return ("/opt/lemonade/llama/vulkan/bin/llama-server-real",)
-
-
-def expected_runtime_marker(engine: str) -> str:
-    low = engine.lower()
-    if "halo" in low and "vulkan" in low:
-        return "halo-vulkan"
-    if "halo" in low and "rocm" in low:
-        return "halo-rocm"
-    if "rocm" in low:
-        return "gaetan"
-    return "nathan"
+ENGINE_BINARY = "/opt/lemonade/llama/halo-vulkan/bin/llama-server-real"
+ENGINE_MARKER = "halo-vulkan"
 
 
 def detect_runtime_identity() -> dict[str, str]:
     script = (
         "for p in $(ps -eo pid=); do "
         "marker=$(tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^TURQUOISE_LLM_ENGINE=//p'); "
-        "case \"$marker\" in nathan|gaetan|halo-vulkan|halo-rocm) "
+        "case \"$marker\" in halo-vulkan) "
         "exe=$(readlink -f /proc/$p/exe 2>/dev/null || true); "
         "sha=$(sha256sum \"$exe\" 2>/dev/null | awk '{print $1}'); "
         "printf '%s\\t%s\\t%s\\t%s\\n' \"$p\" \"$exe\" \"$sha\" \"$marker\";; esac; "
@@ -1533,24 +1494,21 @@ def verify_runtime_engine(engine: str) -> dict[str, str]:
     identity = detect_runtime_identity()
     if not identity:
         raise BenchmarkError(f"{engine}: could not identify the live llama-server executable")
-    expected_paths = expected_runtime_paths(engine)
-    if identity["exe"] not in expected_paths:
+    if identity["exe"] != ENGINE_BINARY:
         raise BenchmarkError(
-            f"{engine}: runtime executable mismatch; expected one of {', '.join(expected_paths)}, "
+            f"{engine}: runtime executable mismatch; expected {ENGINE_BINARY}, "
             f"got {identity['exe']} (PID {identity['pid']}); refusing to benchmark"
         )
-    expected_marker = expected_runtime_marker(engine)
-    if identity.get("marker") != expected_marker:
+    if identity.get("marker") != ENGINE_MARKER:
         raise BenchmarkError(
-            f"{engine}: runtime marker mismatch; expected TURQUOISE_LLM_ENGINE={expected_marker}, "
+            f"{engine}: runtime marker mismatch; expected TURQUOISE_LLM_ENGINE={ENGINE_MARKER}, "
             f"got {identity.get('marker') or '<missing>'}; refusing to benchmark"
         )
     return identity
 
 
 def detect_engine_build(engine: str) -> str:
-    path = engine_binary_path(engine)
-    output = command_output("podman", "exec", "lemonade", path, "--version", timeout=8.0)
+    output = command_output("podman", "exec", "lemonade", ENGINE_BINARY, "--version", timeout=8.0)
     if not output:
         return "not detected"
     return " ".join(output.splitlines()[:2])
@@ -1563,12 +1521,6 @@ def build_description(engine: str) -> str:
     low = engine.lower()
     if "halo" in low and "vulkan" in low:
         return "halo-box/strix-llama.cpp; CMake: -DGGML_VULKAN=ON -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release"
-    if "halo" in low and "rocm" in low:
-        return "halo-box/strix-llama.cpp; CMake: -DGGML_HIP=ON -DGGML_NATIVE=ON -DAMDGPU_TARGETS=gfx1151 -DGGML_HIP_GRAPHS=ON -DGGML_HIP_MMQ_MFMA=ON -DGGML_HIP_NO_VMM=ON -DGGML_HIP_RCCL=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release"
-    if "nathan" in low:
-        return "Nathanw1014/llama.cpp branch strix-halo-vulkan; CMake: -DGGML_VULKAN=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_BUILD_TYPE=Release; targets llama-server llama-cli llama-bench"
-    if "rocm" in low:
-        return "gaetan-puleo/llama-cpp-strix-halo; CMake: -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1151 -DGGML_HIP_ROCWMMA_FATTN=ON -DCMAKE_BUILD_TYPE=Release"
     return "not recorded"
 
 
@@ -1587,16 +1539,6 @@ def infer_quant(model_id: str, checkpoint: str | None) -> str:
 
 def backend_description(model: dict[str, Any], environment: dict[str, str]) -> str:
     engine = str(model.get("engine") or model.get("backend") or "unknown")
-    low = engine.lower()
-    if "rocm" in low:
-        if "halo" in low:
-            benchmark_args = str(model.get("benchmark_args") or "")
-            match = re.search(r"--halo-env(?:=|\s+)HIP_LAUNCH_BLOCKING=([01])", benchmark_args)
-            hip_blocking = match.group(1) if match else "1"
-        else:
-            hip_blocking = os.environ.get("HIP_LAUNCH_BLOCKING", "0")
-        rocm_version = environment.get("rocm_version") or os.environ.get("LLM_BENCH_ROCM_VERSION", "not detected")
-        return f"ROCm {rocm_version}, HIP_LAUNCH_BLOCKING={hip_blocking} (engine: {engine})"
     return f"Vulkan RADV, Mesa {environment.get('mesa_version', 'not detected')} (engine: {engine})"
 
 
@@ -1759,9 +1701,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  llm-bench --models Qwen3.8-27B-Q4,Qwen3.8-27B-Q6 --suite prose --depths 0,30k,60k --runs 3
-  llm-bench --models Qwen3.6-MoE-35B-Q8 --suite code --spec off --depths d0,d60000
-  llm-bench --models Qwen3.8-27B-Q4 --spec canonical --spec-n-max 6 --runs 2
+  llm-bench --models UD-IQ4_XS,UD-Q4_K_XL --suite prose --depths 0,30k,60k --runs 3
+  llm-bench --models UD-IQ4_XS --suite code --spec off --depths d0,d60000
+  llm-bench --models UD-IQ4_XS --spec canonical --spec-n-max 6 --runs 2
   llm-bench --list-models
 
 The default model arguments come from Lemonade's registry.  --spec canonical

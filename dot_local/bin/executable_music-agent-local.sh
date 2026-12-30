@@ -29,10 +29,7 @@ model_id=$("$MODEL_PICKER") || exit 1
 # and runtime settings as the ordinary pi command. No cloud model is a fallback.
 "$MODEL_LOADER" "$model_id"
 
-case "$model_id" in
-  *@halo-vulkan|*@halo-rocm) pi_model_id="${model_id%@*}" ;;
-  *) pi_model_id="$model_id" ;;
-esac
+pi_model_id="$model_id"
 
 PI_STATE_DIR="$HOME/.pi/running"
 mkdir -p "$PI_STATE_DIR"

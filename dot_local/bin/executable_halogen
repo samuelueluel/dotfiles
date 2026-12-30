@@ -151,10 +151,6 @@ lemonade_health() {
 
 evict_lemonade_models() {
   validate_eviction_settings
-  if podman container exists strix-llama-server >/dev/null 2>&1; then
-    podman stop strix-llama-server >/dev/null 2>&1 || true
-  fi
-
   if [[ "$HALOGEN_EVICT_LEMONADE" == 0 ]]; then
     printf 'halogen: Lemonade eviction disabled (HALOGEN_EVICT_LEMONADE=0)\n' >&2
     return 0
