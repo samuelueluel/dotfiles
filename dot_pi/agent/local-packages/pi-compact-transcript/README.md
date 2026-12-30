@@ -1,6 +1,8 @@
-# pi-compact-transcript
+# pi-compact-transcript 
 
-A compact transcript extension for [pi](https://pi.dev).
+![NPM Downloads](https://img.shields.io/npm/d18m/pi-compact-transcript)
+
+A compact transcript extension for [pi](https://pi.dev). 
 
 ## With the extension
 
@@ -12,7 +14,7 @@ A compact transcript extension for [pi](https://pi.dev).
 
 What it does:
 
-- Highlights agent commentary with a success-colored left rail and a blank line before the tools below it, preserving Markdown formatting. Final answers stay unframed.
+- Highlights agent commentary with an accent-colored left rail and a blank line before the tools below it, preserving Markdown formatting. Final answers stay unframed.
 - Collapses every tool call/result into a dimmed one-line preview with a status diamond: blinking gray `◆` while running, green on success, red on failure. Failed previews retain higher-contrast text. Durations show at a second or longer.
 - Consecutive uses of the same tool coalesce into a single row, e.g. `◆ 4× read src/foo.ts {12 lines · 8s}`. Edit and write previews show git-style counts such as `{+3/-1}` and `{+42/-0}` with additions in green and deletions in red; no diff content is rendered. Failed tools always get their own visible row.
 - Each agent run ends with a one-line summary, e.g. `Read 6 files, edited 2, ran 3 commands, 1 failed · 42s`.
@@ -68,11 +70,18 @@ Example:
 
 ```json
 {
-  "enabled": false
+  "enabled": true,
+  "summaryStyle": "quote",
+  "highlightToolActions": true
 }
 ```
 
-Configuration is resolved in this order (highest priority first): current-session `/compact-transcript on|off`, trusted project configuration, user-wide configuration, then the built-in default (`enabled: true`). Project configuration is ignored unless Pi reports the project as trusted. Missing files, invalid JSON, and unsupported values are ignored and the next fallback is used. Session toggles remain stored in the existing session entries, and legacy mode values remain supported.
+| Option | Values | Default | Description |
+| --- | --- | --- | --- |
+| `summaryStyle` | `"plain"`, `"quote"`, `"off"` | `"plain"` | Renders activity summaries as muted text or Markdown blockquotes, or hides them. |
+| `highlightToolActions` | `true`, `false` | `false` | Bolds tool names and shell commands for easier scanning. |
+
+Configuration is resolved in this order (highest priority first): current-session `/compact-transcript on|off`, trusted project configuration, user-wide configuration, then the built-in defaults (`enabled: true`, `summaryStyle: "plain"`, `highlightToolActions: false`). Project configuration is ignored unless Pi reports the project as trusted. Missing files, invalid JSON, and unsupported values are ignored and the next fallback is used. Session toggles remain stored in the existing session entries, and legacy mode values remain supported.
 
 ## Commands
 

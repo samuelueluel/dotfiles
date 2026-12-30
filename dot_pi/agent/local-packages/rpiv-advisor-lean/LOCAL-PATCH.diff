@@ -1,0 +1,2000 @@
+--- upstream/advisor/checkpoint.ts
++++ local/advisor/checkpoint.ts
+@@ -0,0 +1,101 @@
++import type { Message } from "@earendil-works/pi-ai";
++import { convertToLlm } from "@earendil-works/pi-coding-agent";
++import type { AdvisorCheckpointState } from "./lean-scribe.ts";
++import { ADVISOR_TOOL_NAME } from "./messages.ts";
++
++interface EntryLike {
++	type: string;
++	id?: string;
++	message?: any;
++}
++
++function isCheckpoint(value: unknown): value is AdvisorCheckpointState {
++	if (!value || typeof value !== "object") return false;
++	const candidate = value as Record<string, unknown>;
++	return (
++		candidate.version === 1 &&
++		typeof candidate.summary === "string" &&
++		candidate.summary.length > 0 &&
++		typeof candidate.throughEntryId === "string" &&
++		candidate.throughEntryId.length > 0
++	);
++}
++
++export function findLatestAdvisorEvidence(branchEntries: EntryLike[]): string | undefined {
++	for (let index = branchEntries.length - 1; index >= 0; index--) {
++		const entry = branchEntries[index];
++		if (entry.type !== "message") continue;
++		const message = entry.message;
++		if (message?.role !== "toolResult" || message.toolName !== ADVISOR_TOOL_NAME) continue;
++		const evidence = message.details?.consultationEvidence;
++		// One-hop retention: only the immediately preceding advisor result can
++		// carry exact evidence forward. Do not search older advisor results, which
++		// would pin a large source blob indefinitely.
++		return typeof evidence === "string" && evidence.trim() ? evidence : undefined;
++	}
++	return undefined;
++}
++
++export function findLatestAdvisorCheckpoint(branchEntries: EntryLike[]): AdvisorCheckpointState | undefined {
++	const branchIndexById = new Map<string, number>();
++	branchEntries.forEach((entry, index) => {
++		if (typeof entry.id === "string") branchIndexById.set(entry.id, index);
++	});
++	for (let carrierIndex = branchEntries.length - 1; carrierIndex >= 0; carrierIndex--) {
++		const entry = branchEntries[carrierIndex];
++		if (entry.type !== "message") continue;
++		const message = entry.message;
++		if (message?.role !== "toolResult" || message.toolName !== ADVISOR_TOOL_NAME) continue;
++		const checkpoint = message.details?.advisorCheckpoint;
++		if (!isCheckpoint(checkpoint)) continue;
++		const boundaryIndex = branchIndexById.get(checkpoint.throughEntryId);
++		// A valid checkpoint can summarize only state that existed before the tool
++		// result carrying it. Reject imported/malformed future boundaries that would
++		// otherwise skip unsummarized activity.
++		if (boundaryIndex !== undefined && boundaryIndex < carrierIndex) return checkpoint;
++	}
++	return undefined;
++}
++
++export function messagesAfterCheckpoint(
++	branchEntries: EntryLike[],
++	checkpoint: AdvisorCheckpointState,
++): Message[] | undefined {
++	const checkpointIndex = branchEntries.findIndex((entry) => entry.id === checkpoint.throughEntryId);
++	if (checkpointIndex < 0) return undefined;
++	const deltaEntries = branchEntries.slice(checkpointIndex + 1);
++	// Pi compaction and branch summaries define a new resolved-context boundary.
++	// Returning undefined tells execute.ts to discard the advisor checkpoint and
++	// use buildSessionContext() rather than replay raw pre-compaction messages or
++	// omit summary-only state.
++	if (deltaEntries.some((entry) => entry.type === "compaction" || entry.type === "branch_summary")) {
++		return undefined;
++	}
++	const agentMessages = deltaEntries
++		.filter((entry) => entry.type === "message" && entry.message)
++		.map((entry) => entry.message);
++	return convertToLlm(agentMessages);
++}
++
++function userText(content: unknown): string {
++	if (typeof content === "string") return content;
++	if (!Array.isArray(content)) return "";
++	return content
++		.map((part) => {
++			if (part && typeof part === "object" && (part as any).type === "text") return String((part as any).text ?? "");
++			if (part && typeof part === "object" && (part as any).type === "image") return "[image attachment]";
++			return "";
++		})
++		.filter((part) => part.length > 0)
++		.join("\n");
++}
++
++export function findLatestUserRequest(branchEntries: EntryLike[]): string | undefined {
++	for (let index = branchEntries.length - 1; index >= 0; index--) {
++		const entry = branchEntries[index];
++		if (entry.type !== "message" || entry.message?.role !== "user") continue;
++		const text = userText(entry.message.content);
++		if (text.trim()) return text;
++	}
++	return undefined;
++}
+--- upstream/advisor/config.ts
++++ local/advisor/config.ts
+@@ -5,6 +5,8 @@
+  * lives in @juicesharp/rpiv-config.
+  */
+ 
++import { homedir } from "node:os";
++import { dirname, isAbsolute, join, resolve } from "node:path";
+ import type { GuidanceFields } from "@juicesharp/rpiv-config";
+ import { configPath, loadJsonConfigWithLegacyFallback, saveJsonConfig } from "@juicesharp/rpiv-config";
+ import { EFFORT_ORDINAL, type GradedEffort } from "./messages.ts";
+@@ -12,12 +14,53 @@
+ const ADVISOR_CONFIG_PATH = configPath("rpiv-advisor", "advisor.json");
+ 
+ export type DisabledForModelsEntry = string | { model: string; minEffort?: GradedEffort };
++export type ProtocolMode = "attach" | "tools" | "both";
+ 
+-interface AdvisorConfig {
++export interface AdvisorConfig {
+ 	modelKey?: string;
+ 	effort?: GradedEffort;
++	scribeModelKey?: string;
++	scribeEffort?: GradedEffort;
+ 	guidance?: GuidanceFields;
+ 	disabledForModels?: DisabledForModelsEntry[];
++	/** How recently loaded skill guidance reaches the reviewer. */
++	protocolMode?: ProtocolMode;
++	/** Maximum advisor-side rounds that may call skill_read/skill_grep. */
++	maxSkillToolRounds?: number;
++	/** Relative to advisor.json, or an absolute path, for live reviewer preferences. */
++	systemPromptFile?: string;
++	/** Maximum characters of working git diff sent to the advisor (defaults to 24,000). */
++	maxDiffChars?: number;
++}
++
++export const DEFAULT_PROTOCOL_MODE: ProtocolMode = "both";
++export const DEFAULT_MAX_SKILL_TOOL_ROUNDS = 2;
++export const DEFAULT_MAX_DIFF_CHARS = 24_000;
++
++export function getAdvisorProtocolMode(config: AdvisorConfig): ProtocolMode {
++	return config.protocolMode === "attach" || config.protocolMode === "tools" || config.protocolMode === "both"
++		? config.protocolMode
++		: DEFAULT_PROTOCOL_MODE;
++}
++
++export function getMaxSkillToolRounds(config: AdvisorConfig): number {
++	if (!Number.isInteger(config.maxSkillToolRounds)) return DEFAULT_MAX_SKILL_TOOL_ROUNDS;
++	return Math.max(0, Math.min(3, config.maxSkillToolRounds as number));
++}
++
++export function getMaxDiffChars(config: AdvisorConfig): number {
++	if (!Number.isInteger(config.maxDiffChars) || (config.maxDiffChars as number) <= 0) {
++		return DEFAULT_MAX_DIFF_CHARS;
++	}
++	return config.maxDiffChars as number;
++}
++
++/** Resolve the optional live prompt file without reading it. */
++export function resolveAdvisorSystemPromptFile(value: string | undefined): string | undefined {
++	if (typeof value !== "string" || !value.trim()) return undefined;
++	const filename = value.trim();
++	if (filename.startsWith("~/")) return resolve(join(homedir(), filename.slice(2)));
++	return isAbsolute(filename) ? resolve(filename) : resolve(dirname(ADVISOR_CONFIG_PATH), filename);
+ }
+ 
+ export function loadAdvisorConfig(): AdvisorConfig {
+--- upstream/advisor/execute.ts
++++ local/advisor/execute.ts
+@@ -1,7 +1,7 @@
+ /**
+- * execute — the advisor side-call. Curates the executor's branch (inventory
+- * prefix + tail massaging), invokes the advisor model via completeSimple with
+- * no tools, and returns a structured tool result. Every result branch (success
++ * execute — the advisor side-call. Curates the executor's branch into a
++ * checkpoint-plus-delta briefing, preserves recently loaded skill protocol, and
++ * invokes the advisor model through a bounded read-only skill-tool loop. Every result branch (success
+  * / abort / error / empty) and the pre-call error paths funnel through
+  * buildAdvisorResult so the envelope is built in exactly one place.
+  */
+@@ -15,8 +15,13 @@
+ 	type ExtensionAPI,
+ 	type ExtensionContext,
+ } from "@earendil-works/pi-coding-agent";
+-import { ensureUserTailForAdvisor, stripInflightAdvisorCall, stripToolDeclarations } from "./context.ts";
+-import { getInventoryMessage } from "./inventory.ts";
++import {
++	findLatestAdvisorCheckpoint,
++	findLatestAdvisorEvidence,
++	findLatestUserRequest,
++	messagesAfterCheckpoint,
++} from "./checkpoint.ts";
++import { getInventoryMessage, mergeInventoryWithAdvisorMessages } from "./inventory.ts";
+ import {
+ 	ERR_ABORTED_DETAIL,
+ 	ERR_CALL_ABORTED,
+@@ -32,14 +37,28 @@
+ 	msgConsulting,
+ } from "./messages.ts";
+ import { getRuntimeCompleteSimple, loadCompleteSimple, withHostRetry } from "./pi-compat.ts";
+-import { ADVISOR_SYSTEM_PROMPT } from "./prompt.ts";
++import { getAdvisorSystemPrompt } from "./prompt.ts";
++import { collectActiveProtocolContext, renderActiveProtocolContext } from "./protocol.ts";
++import {
++	getAdvisorProtocolMode,
++	getMaxDiffChars,
++	getMaxSkillToolRounds,
++	loadAdvisorConfig,
++	type ProtocolMode,
++} from "./config.ts";
++import { runAdvisorWithSkillTools } from "./skill-tools.ts";
+ import { getAdvisorEffort, getAdvisorModel } from "./state.ts";
++import {
++	type AdvisorCheckpointState,
++	buildLeanAdvisorMessages,
++	type LeanMetrics,
++	type LeanResult,
++} from "./lean-scribe.ts";
+ 
+ /**
+- * The session id the advisor sends with every call. Providers derive the prompt
+- * cache key, session-affinity headers and OpenCode's required session header
+- * from it. It is stable per Pi session so consecutive consultations hit the
+- * cache, and distinct from the executor's id so the advisor never shares the
++ * The session id sent with every advisor and scribe call. Providers derive the
++ * prompt cache key and session-affinity headers from it. It is stable per Pi
++ * session, and distinct from the executor's id so the advisor never shares the
+  * executor's cache key or Codex websocket. Provider resources held under it are
+  * released on `session_shutdown` (see register.ts).
+  */
+@@ -49,8 +68,16 @@
+ 	advisorModel?: string;
+ 	effort?: ThinkingLevel;
+ 	usage?: Usage;
++	advisorUsage?: Usage;
++	scribeUsage?: Usage;
+ 	stopReason?: StopReason;
+ 	errorMessage?: string;
++	leanMetrics?: LeanMetrics;
++	advisorCheckpoint?: AdvisorCheckpointState;
++	consultationEvidence?: string;
++	protocolMode?: ProtocolMode;
++	skillToolRounds?: number;
++	skillToolCalls?: number;
+ }
+ 
+ // Extract the advisor's text content from a completeSimple response: concatenate
+@@ -70,20 +97,57 @@
+ // entry and threaded through every call so the returned details.effort always
+ // matches the value sent as `reasoning` to completeSimple, even if module-level
+ // state is mutated during the await window.
++function combineUsage(advisorUsage?: Usage, scribeUsage?: Usage): Usage | undefined {
++	if (!advisorUsage && !scribeUsage) return undefined;
++	const a = advisorUsage;
++	const s = scribeUsage;
++	return {
++		input: (a?.input ?? 0) + (s?.input ?? 0),
++		output: (a?.output ?? 0) + (s?.output ?? 0),
++		cacheRead: (a?.cacheRead ?? 0) + (s?.cacheRead ?? 0),
++		cacheWrite: (a?.cacheWrite ?? 0) + (s?.cacheWrite ?? 0),
++		totalTokens: (a?.totalTokens ?? 0) + (s?.totalTokens ?? 0),
++		cost: {
++			input: (a?.cost.input ?? 0) + (s?.cost.input ?? 0),
++			output: (a?.cost.output ?? 0) + (s?.cost.output ?? 0),
++			cacheRead: (a?.cost.cacheRead ?? 0) + (s?.cost.cacheRead ?? 0),
++			cacheWrite: (a?.cost.cacheWrite ?? 0) + (s?.cost.cacheWrite ?? 0),
++			total: (a?.cost.total ?? 0) + (s?.cost.total ?? 0),
++		},
++	};
++}
++
+ function buildAdvisorResult(opts: {
+ 	text: string;
+ 	effort: ThinkingLevel | undefined;
+ 	advisorLabel?: string;
+-	usage?: Usage;
++	advisorUsage?: Usage;
++	scribeUsage?: Usage;
+ 	stopReason?: StopReason;
+ 	errorMessage?: string;
++	leanResult?: LeanResult;
++	consultationEvidence?: string;
++	protocolMode?: ProtocolMode;
++	skillToolRounds?: number;
++	skillToolCalls?: number;
+ }): AgentToolResult<AdvisorDetails> {
++	const usage = combineUsage(opts.advisorUsage, opts.scribeUsage);
+ 	const details: AdvisorDetails = { effort: opts.effort };
+ 	if (opts.advisorLabel !== undefined) details.advisorModel = opts.advisorLabel;
+-	if (opts.usage !== undefined) details.usage = opts.usage;
++	if (usage !== undefined) details.usage = usage;
++	if (opts.advisorUsage !== undefined) details.advisorUsage = opts.advisorUsage;
++	if (opts.scribeUsage !== undefined) details.scribeUsage = opts.scribeUsage;
+ 	if (opts.stopReason !== undefined) details.stopReason = opts.stopReason;
+ 	if (opts.errorMessage !== undefined) details.errorMessage = opts.errorMessage;
+-	return { content: [{ type: "text", text: opts.text }], details };
++	if (opts.leanResult !== undefined) {
++		details.leanMetrics = opts.leanResult.leanMetrics;
++		if (opts.leanResult.checkpoint) details.advisorCheckpoint = opts.leanResult.checkpoint;
++	}
++	if (opts.consultationEvidence !== undefined) details.consultationEvidence = opts.consultationEvidence;
++	if (opts.protocolMode !== undefined) details.protocolMode = opts.protocolMode;
++	if (opts.skillToolRounds !== undefined) details.skillToolRounds = opts.skillToolRounds;
++	if (opts.skillToolCalls !== undefined) details.skillToolCalls = opts.skillToolCalls;
++	return { content: [{ type: "text", text: opts.text }], details, usage };
+ }
+ 
+ function buildErrorResult(
+@@ -98,6 +162,7 @@
+ export async function executeAdvisor(
+ 	ctx: ExtensionContext,
+ 	pi: ExtensionAPI,
++	consultation: { question?: string; evidence?: string },
+ 	signal: AbortSignal | undefined,
+ 	onUpdate: AgentToolUpdateCallback<AdvisorDetails> | undefined,
+ ): Promise<AgentToolResult<AdvisorDetails>> {
+@@ -111,78 +176,152 @@
+ 	}
+ 	const advisorLabel = `${advisor.provider}:${advisor.id}`;
+ 
+-	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(advisor);
+-	if (!auth.ok) {
+-		return buildErrorResult(advisorLabel, effort, errMisconfigured(advisorLabel, auth.error), auth.error);
+-	}
+-	// OAuth-backed providers resolve `{ ok: true }` with no literal apiKey — their
+-	// credentials are applied inside Pi's runtime facade. A missing key is only
+-	// fatal on legacy hosts without that facade, where the global completion
+-	// fallback needs the key passed explicitly.
+-	const runtimeCompleteSimple = getRuntimeCompleteSimple(ctx.modelRegistry);
+-	if (!auth.apiKey && !runtimeCompleteSimple) {
+-		return buildErrorResult(advisorLabel, effort, errNoApiKey(advisorLabel), errNoApiKeyDetail(advisor.provider));
+-	}
+-
+-	// Live-read every call — advisor runs mid-turn so any message_end snapshot
+-	// is always one turn stale. buildSessionContext() preserves Pi's resolved
+-	// LLM context, including compaction summaries and branch summaries, instead
+-	// of replaying raw pre-compaction branch messages. convertToLlm is
+-	// pass-through for user/assistant/toolResult (messages.js:111-114), so
+-	// element refs are stable across calls via the session store.
+-	const { messages: sessionMessages } = buildSessionContext(
+-		ctx.sessionManager.getEntries(),
+-		ctx.sessionManager.getLeafId(),
+-	);
+-	const branchMessages = ensureUserTailForAdvisor(
+-		stripInflightAdvisorCall(stripToolDeclarations(convertToLlm(sessionMessages))),
+-	);
+-	const inventoryMessage = getInventoryMessage(pi.getAllTools());
+-	const messages: Message[] = inventoryMessage ? [inventoryMessage, ...branchMessages] : branchMessages;
+-
+-	onUpdate?.({
+-		content: [{ type: "text", text: msgConsulting(advisorLabel, effort) }],
+-		details: { advisorModel: advisorLabel, effort },
+-	});
+-
++	let leanResult: LeanResult | undefined;
++	let accumulatedAdvisorUsage: Usage | undefined;
++	let protocolMode: ProtocolMode | undefined;
++	let skillToolRounds = 0;
++	let skillToolCalls = 0;
+ 	try {
++		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(advisor);
++		if (!auth.ok) {
++			return buildErrorResult(advisorLabel, effort, errMisconfigured(advisorLabel, auth.error), auth.error);
++		}
++		// OAuth-backed providers resolve `{ ok: true }` with no literal apiKey — their
++		// credentials are applied inside Pi's runtime facade. A missing key is only
++		// fatal on legacy hosts without that facade, where the global completion
++		// fallback needs the key passed explicitly.
++		const runtimeCompleteSimple = getRuntimeCompleteSimple(ctx.modelRegistry);
++		if (!auth.apiKey && !runtimeCompleteSimple) {
++			return buildErrorResult(advisorLabel, effort, errNoApiKey(advisorLabel), errNoApiKeyDetail(advisor.provider));
++		}
++
+ 		// Prefer Pi's auth-aware runtime facade (resolved once above, before the
+ 		// missing-key guard). Unlike the global compatibility function, it runs
+ 		// request preparation and applies credential-derived fields such as GitHub
+ 		// Copilot's OAuth-specific baseUrl. Do not pass the preflight key/headers
+ 		// to this path: explicit overrides would bypass that resolution and
+ 		// reintroduce the endpoint mismatch.
+-		const completeSimple = runtimeCompleteSimple ?? (await loadCompleteSimple());
++		const hostCompleteSimple = runtimeCompleteSimple ?? (await loadCompleteSimple());
++		// One wrapper for the scribe, the advisor and its skill-tool rounds: each
++		// request carries the advisor session id and is retried on transient
++		// provider errors under Pi's own retry settings.
+ 		const sessionId = advisorSessionId(ctx);
++		const completeSimple: typeof hostCompleteSimple = ((model: any, request: any, options?: any) =>
++			withHostRetry(pi, () => hostCompleteSimple(model, request, { ...options, sessionId }), signal)) as any;
+ 		const requestOptions = runtimeCompleteSimple
+-			? { signal, reasoning: effort, sessionId }
+-			: { apiKey: auth.apiKey, headers: auth.headers, signal, reasoning: effort, sessionId };
++			? { signal, reasoning: effort }
++			: { apiKey: auth.apiKey, headers: auth.headers, signal, reasoning: effort };
++
++		// Live-read every call — advisor runs mid-turn so any message_end snapshot
++		// is always one turn stale. buildSessionContext() preserves Pi's resolved
++		// LLM context, including compaction summaries and branch summaries, instead
++		// of replaying raw pre-compaction branch messages. convertToLlm is
++		// pass-through for user/assistant/toolResult (messages.js:111-114), so
++		// element refs are stable across calls via the session store.
++		const { messages: sessionMessages } = buildSessionContext(
++			ctx.sessionManager.getEntries(),
++			ctx.sessionManager.getLeafId(),
++		);
++
++		onUpdate?.({
++			content: [{ type: "text", text: msgConsulting(advisorLabel, effort) }],
++			details: { advisorModel: advisorLabel, effort },
++		});
+ 
+-		// Single dispatch point — both attempts reuse the SAME `messages` and
+-		// `requestOptions`, so the retry cannot diverge from attempt 1. `tools: []`
+-		// plus stripToolDeclarations keeps the "never calls tools" contract: on
+-		// Pi >= 1.0 the transcript's system messages declare tools of their own.
+-		// A transient provider error is retried under Pi's retry settings first.
+-		const callAdvisor = (): Promise<AssistantMessage> =>
+-			withHostRetry(
+-				pi,
+-				() => completeSimple(advisor, { systemPrompt: ADVISOR_SYSTEM_PROMPT, messages, tools: [] }, requestOptions),
+-				signal,
+-			);
++		const branchEntries = ctx.sessionManager.getBranch();
++		const checkpointCandidate = findLatestAdvisorCheckpoint(branchEntries);
++		const priorEvidence = findLatestAdvisorEvidence(branchEntries);
++		const checkpointDelta = checkpointCandidate
++			? messagesAfterCheckpoint(branchEntries, checkpointCandidate)
++			: undefined;
++		// An undefined delta means a Pi compaction/branch-summary boundary occurred
++		// after the stored advisor checkpoint. Reset to Pi's resolved context rather
++		// than replaying raw history across that boundary.
++		const previousCheckpoint = checkpointDelta === undefined ? undefined : checkpointCandidate;
++		const advisorCfg = loadAdvisorConfig();
++		protocolMode = getAdvisorProtocolMode(advisorCfg);
++		const activeProtocol = collectActiveProtocolContext(branchEntries, ctx.cwd);
++		const protocolText = renderActiveProtocolContext(
++			activeProtocol,
++			protocolMode === "attach" || protocolMode === "both",
++		);
++		leanResult = await buildLeanAdvisorMessages({
++			ctx,
++			rawSessionMessages: checkpointDelta ?? convertToLlm(sessionMessages),
++			completeSimple,
++			signal,
++			onUpdate,
++			scribeModelKey: advisorCfg.scribeModelKey,
++			scribeEffort: advisorCfg.scribeEffort ?? "high",
++			scribeUsesRuntimeAuth: runtimeCompleteSimple !== undefined,
++			previousCheckpoint,
++			currentEntryId: ctx.sessionManager.getLeafId() ?? undefined,
++			currentUserRequest: findLatestUserRequest(branchEntries),
++			question: consultation.question,
++			evidence: consultation.evidence,
++			priorEvidence,
++			protocolText,
++			protocolFiles: activeProtocol.files.map((file) => file.path),
++			maxDiffChars: getMaxDiffChars(advisorCfg),
++		});
++
++		const inventoryMessage = getInventoryMessage(pi.getAllTools(), pi.getActiveTools?.());
++		const messages: Message[] = mergeInventoryWithAdvisorMessages(inventoryMessage, leanResult.messages);
++		const systemPrompt = getAdvisorSystemPrompt(advisorCfg.systemPromptFile);
++		const configuredToolRounds = getMaxSkillToolRounds(advisorCfg);
++		const skillToolsEnabled = protocolMode !== "attach" && configuredToolRounds > 0;
++		const maxToolRounds = skillToolsEnabled ? configuredToolRounds : 0;
++		let remainingToolRounds = maxToolRounds;
++
++		// Historical executor tool activity is serialized to text, so no orphan
++		// provider call IDs are forwarded. The only native tools exposed here are
++		// the bounded, read-only skill tools serviced by runAdvisorWithSkillTools.
++		const callAdvisor = async (): Promise<AssistantMessage> => {
++			const attemptToolRounds = remainingToolRounds;
++			const run = await runAdvisorWithSkillTools({
++				model: advisor,
++				systemPrompt,
++				initialMessages: messages,
++				completeSimple,
++				requestOptions,
++				cwd: ctx.cwd,
++				maxToolRounds: attemptToolRounds,
++				toolsEnabled: skillToolsEnabled && attemptToolRounds > 0,
++				onUsage: (usage) => {
++					accumulatedAdvisorUsage = combineUsage(accumulatedAdvisorUsage, usage);
++				},
++				onToolRound: (round, calls) => {
++					onUpdate?.({
++						content: [{ type: "text", text: `Advisor checking local skill protocol (round ${round}, ${calls.length} call${calls.length === 1 ? "" : "s"})...` }],
++						details: { advisorModel: advisorLabel, effort },
++					});
++				},
++			});
++			remainingToolRounds = Math.max(0, remainingToolRounds - run.toolRounds);
++			skillToolRounds += run.toolRounds;
++			skillToolCalls += run.toolCalls;
++			return run.response as AssistantMessage;
++		};
+ 
+ 		// Build the terminal envelope for an aborted/error stopReason, or return
+ 		// undefined when the attempt produced a normal stop whose text (or lack of
+ 		// text) the caller must still resolve. Aborted/error short-circuit and are
+-		// never given the empty-response retry — they are not the class R6.4 targets.
++		// NEVER retried — they are not the empty-response class R6.4 targets.
+ 		const stopReasonEnvelope = (r: AssistantMessage): AgentToolResult<AdvisorDetails> | undefined => {
+ 			if (r.stopReason === "aborted") {
+ 				return buildAdvisorResult({
+ 					text: ERR_CALL_ABORTED,
+ 					effort,
+ 					advisorLabel,
+-					usage: r.usage,
++					advisorUsage: accumulatedAdvisorUsage,
++					scribeUsage: leanResult?.scribeUsage,
+ 					stopReason: r.stopReason,
+ 					errorMessage: r.errorMessage ?? ERR_ABORTED_DETAIL,
++					leanResult,
++					consultationEvidence: consultation.evidence,
++					protocolMode,
++					skillToolRounds,
++					skillToolCalls,
+ 				});
+ 			}
+ 			if (r.stopReason === "error") {
+@@ -190,9 +329,15 @@
+ 					text: errCallFailed(r.errorMessage),
+ 					effort,
+ 					advisorLabel,
+-					usage: r.usage,
++					advisorUsage: accumulatedAdvisorUsage,
++					scribeUsage: leanResult?.scribeUsage,
+ 					stopReason: r.stopReason,
+ 					errorMessage: r.errorMessage,
++					leanResult,
++					consultationEvidence: consultation.evidence,
++					protocolMode,
++					skillToolRounds,
++					skillToolCalls,
+ 				});
+ 			}
+ 			return undefined;
+@@ -200,7 +345,7 @@
+ 
+ 		let response = await callAdvisor();
+ 
+-		// Aborted/error short-circuit on the first attempt — no empty-response retry.
++		// Aborted/error short-circuit on the first attempt — no retry.
+ 		const firstTerminal = stopReasonEnvelope(response);
+ 		if (firstTerminal) return firstTerminal;
+ 
+@@ -224,9 +369,15 @@
+ 					text: ERR_EMPTY_RESPONSE,
+ 					effort,
+ 					advisorLabel,
+-					usage: response.usage,
++					advisorUsage: accumulatedAdvisorUsage,
++					scribeUsage: leanResult.scribeUsage,
+ 					stopReason: response.stopReason,
+ 					errorMessage: ERR_EMPTY_RESPONSE_DETAIL,
++					leanResult,
++					consultationEvidence: consultation.evidence,
++					protocolMode,
++					skillToolRounds,
++					skillToolCalls,
+ 				});
+ 			}
+ 		}
+@@ -235,11 +386,29 @@
+ 			text: advisorText,
+ 			effort,
+ 			advisorLabel,
+-			usage: response.usage,
++			advisorUsage: accumulatedAdvisorUsage,
++			scribeUsage: leanResult.scribeUsage,
+ 			stopReason: response.stopReason,
++			leanResult,
++			consultationEvidence: consultation.evidence,
++			protocolMode,
++			skillToolRounds,
++			skillToolCalls,
+ 		});
+ 	} catch (err) {
+ 		const message = err instanceof Error ? err.message : String(err);
+-		return buildErrorResult(advisorLabel, effort, errCallThrew(message), message);
++		return buildAdvisorResult({
++			text: errCallThrew(message),
++			effort,
++			advisorLabel,
++			advisorUsage: accumulatedAdvisorUsage,
++			scribeUsage: leanResult?.scribeUsage,
++			errorMessage: message,
++			leanResult,
++			consultationEvidence: consultation.evidence,
++			protocolMode,
++			skillToolRounds,
++			skillToolCalls,
++		});
+ 	}
+ }
+--- upstream/advisor/index.ts
++++ local/advisor/index.ts
+@@ -1,8 +1,9 @@
+ /**
+  * advisor — Advisor-strategy pattern: a zero-param `advisor` tool + `/advisor`
+- * command that forward the serialized conversation branch to a separately-
+- * configured reviewer model. Advisor has no tools, never emits user-facing
+- * output, and returns guidance the executor resumes with.
++ * command that forwards a bounded, serialized conversation branch to a
++ * separately-configured reviewer model. Advisor-side skill tools are restricted
++ * and read-only; the reviewer never emits user-facing output and returns
++ * guidance the executor resumes with.
+  *
+  * The implementation is one concern per file under this directory; this barrel
+  * re-exports the package's public surface (consumed by ../index.ts, the repo-
+@@ -15,7 +16,9 @@
+  *   policy     — disabledForModels blocklist + blocked predicates
+  *   inventory  — globalThis tool-inventory cache + serializer
+  *   context    — branch-message massaging
+- *   prompt     — system-prompt loader
++ *   prompt     — system-prompt loader plus live preferences
++ *   protocol   — recent skill-protocol attachment and path boundaries
++ *   skill-tools — bounded advisor-side skill lookups
+  *   execute    — the advisor side-call
+  *   register   — advisor tool registration
+  *   handlers   — mid-session lifecycle handlers
+@@ -24,6 +27,12 @@
+  */
+ 
+ export { registerAdvisorCommand } from "./command.ts";
++export {
++	findLatestAdvisorCheckpoint,
++	findLatestAdvisorEvidence,
++	findLatestUserRequest,
++	messagesAfterCheckpoint,
++} from "./checkpoint.ts";
+ export { loadAdvisorConfig, saveAdvisorConfig } from "./config.ts";
+ export { ensureUserTailForAdvisor, stripInflightAdvisorCall, stripToolDeclarations } from "./context.ts";
+ export {
+@@ -31,7 +40,8 @@
+ 	registerModelSelectHandler,
+ 	registerThinkingLevelSelectHandler,
+ } from "./handlers.ts";
+-export { getInventoryMessage, stableStringify } from "./inventory.ts";
++export { getInventoryMessage, mergeInventoryWithAdvisorMessages, stableStringify } from "./inventory.ts";
++export { type AdvisorCheckpointState, buildLeanAdvisorMessages, SCRIBE_SYSTEM_PROMPT } from "./lean-scribe.ts";
+ export { ADVISOR_TOOL_NAME } from "./messages.ts";
+ export { setDisabledForModels } from "./policy.ts";
+ export { DEFAULT_PROMPT_GUIDELINES, DEFAULT_PROMPT_SNIPPET, registerAdvisorTool } from "./register.ts";
+--- upstream/advisor/inventory.ts
++++ local/advisor/inventory.ts
+@@ -50,25 +50,48 @@
+ 	return `{${entries.join(",")}}`;
+ }
+ 
+-function buildInventoryBlock(tools: ToolInfo[]): string {
++const DEFERRED_DESCRIPTION_CHARS = 160;
++
++function deferredLine(tool: ToolInfo): string {
++	const text = (tool.description ?? "").replace(/\s+/g, " ").trim();
++	const short = text.length > DEFERRED_DESCRIPTION_CHARS ? `${text.slice(0, DEFERRED_DESCRIPTION_CHARS - 1)}…` : text;
++	return `- ${tool.name}: ${short}`;
++}
++
++// Active tools are listed in full. The MCP adapter also registers every tool
++// of its servers as deferred (about 90 of them); their schemas would add some
++// 25,000 tokens to each consultation, so they get one line each.
++function buildInventoryBlock(tools: ToolInfo[], activeNames: ReadonlySet<string> | undefined): string {
++	const active = activeNames ? tools.filter((t) => activeNames.has(t.name)) : tools;
++	const deferred = activeNames ? tools.filter((t) => !activeNames.has(t.name)) : [];
+ 	// Omit `sourceInfo` — its `path` field is install-location-dependent and
+ 	// would bust cache parity across machines/reinstalls.
+-	return tools
+-		.map((t) => `### ${t.name}\n${t.description}\n\nParameters: ${stableStringify(t.parameters)}`)
+-		.join("\n\n---\n\n");
++	const blocks = active.map(
++		(t) => `### ${t.name}\n${t.description}\n\nParameters: ${stableStringify(t.parameters)}`,
++	);
++	if (deferred.length > 0) {
++		blocks.push(
++			`### Not loaded in this session\nRegistered but not directly callable now; MCP tools among them are reached through a proxy tool or codemode.\n${deferred.map(deferredLine).join("\n")}`,
++		);
++	}
++	return blocks.join("\n\n---\n\n");
+ }
+ 
+ // Returns `undefined` when the registry is empty (no extensions loaded) so
+ // callers can skip prepending an empty block that would still cost a cache unit.
+-export function getInventoryMessage(tools: ToolInfo[]): Message | undefined {
++export function getInventoryMessage(tools: ToolInfo[], activeNames?: readonly string[]): Message | undefined {
+ 	if (tools.length === 0) return undefined;
+ 	const sorted = [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+-	const signature = sorted.map((t) => t.name).join("|");
++	const inventoryBlock = buildInventoryBlock(sorted, activeNames ? new Set(activeNames) : undefined);
++	// Include descriptions and schemas, not only names. A /reload can change a
++	// tool's parameters (for example advisor's optional question) without changing
++	// the registered name set; a name-only signature would retain stale inventory.
++	const signature = inventoryBlock;
+ 	const state = getAdvisorRuntimeState();
+ 	if (state.inventorySignature === signature && state.inventoryMessage) {
+ 		return state.inventoryMessage;
+ 	}
+-	const text = `## Available Executor Tools\n\n${buildInventoryBlock(sorted)}`;
++	const text = `## Available Executor Tools\n\n${inventoryBlock}`;
+ 	const message: Message = {
+ 		role: "user",
+ 		content: [{ type: "text", text }],
+@@ -78,3 +101,29 @@
+ 	state.inventoryMessage = message;
+ 	return message;
+ }
++
++export function mergeInventoryWithAdvisorMessages(inventory: Message | undefined, messages: Message[]): Message[] {
++	if (!inventory) return messages;
++	if (messages.length === 0) return [inventory];
++	const first = messages[0];
++	if (inventory.role !== "user" || first.role !== "user") return [inventory, ...messages];
++
++	const inventoryText = Array.isArray(inventory.content)
++		? inventory.content
++				.filter((part): part is { type: "text"; text: string } => part.type === "text")
++				.map((part) => part.text)
++				.join("\n")
++		: String(inventory.content);
++	const briefingText = Array.isArray(first.content)
++		? first.content
++				.filter((part): part is { type: "text"; text: string } => part.type === "text")
++				.map((part) => part.text)
++				.join("\n")
++		: String(first.content);
++	const merged: Message = {
++		role: "user",
++		content: [{ type: "text", text: `${inventoryText}\n\n---\n\n${briefingText}` }],
++		timestamp: first.timestamp,
++	};
++	return [merged, ...messages.slice(1)];
++}
+--- upstream/advisor/lean-scribe.ts
++++ local/advisor/lean-scribe.ts
+@@ -0,0 +1,453 @@
++import { execSync } from "node:child_process";
++import { readFileSync, statSync } from "node:fs";
++import { join } from "node:path";
++import type { AssistantMessage, Message, Model, TextContent, Usage } from "@earendil-works/pi-ai";
++import { serializeConversation, type ExtensionContext } from "@earendil-works/pi-coding-agent";
++import { stripInflightAdvisorCall } from "./context.ts";
++import { boundSkillReadResults } from "./protocol.ts";
++
++const SUMMARY_MESSAGE_THRESHOLD = 12;
++const SUMMARY_CHAR_THRESHOLD = 16_000;
++const RAW_TAIL_MESSAGES = 4;
++
++export const SCRIBE_SYSTEM_PROMPT = `You are an executive scribe maintaining a state-transfer checkpoint for a senior technical advisor. An executor model is working on a task and may consult the advisor repeatedly.
++
++Rewrite the prior checkpoint (if supplied) using only the new activity, current user request, and explicit consultation question supplied below. Do not answer the consultation question. Produce EXACTLY these seven sections (maximum 450 words total):
++
++1. CURRENT USER GOAL:
++   - The current task, not superseded requests from earlier in the session.
++
++2. CONSTRAINTS & PROHIBITIONS:
++   - Explicit user requirements, safety boundaries, and scope limits that remain active.
++
++3. VALIDATED FACTS & WORK COMPLETED:
++   - Established evidence, files inspected or changed, and verification already performed. Preserve the conclusions and exact identifiers from supplied consultation evidence so they survive after the one-hop verbatim copy expires.
++
++4. KEY DECISIONS & FAILED APPROACHES:
++   - Decisions and rationale; failures that must not be repeated. Distinguish facts from assumptions.
++
++5. ACTIVE STATE & PROPOSED NEXT STEP:
++   - The executor's present hypothesis, intended action, and assumptions it relies on.
++
++6. BLOCKERS & UNRESOLVED QUESTIONS:
++   - Concrete errors, contradictions, missing evidence, or choices still open.
++
++7. CONSULTATION TARGET:
++   - The exact question for the advisor when supplied; otherwise the specific judgment now needed.
++
++Preserve exact paths, identifiers, commands, error strings, versions, thresholds, and material numerical values. When the activity contains local skill/protocol guidance, treat its operative rules as active constraints and retain the rule, its scope, and the skill path in the checkpoint. Distill that guidance; do not copy an entire skill document into the checkpoint. Remove stale or superseded state instead of accumulating it. The output is a checkpoint, not narrative prose.`;
++
++export interface AdvisorCheckpointState {
++	version: 1;
++	summary: string;
++	throughEntryId: string;
++}
++
++export interface LeanMetrics {
++	summarized: boolean;
++	summaryAttempted: boolean;
++	scribeModel?: string;
++	scribeError?: string;
++	rawMessagesCount: number;
++	deltaMessagesCount: number;
++	leanMessagesCount: number;
++	checkpointReused: boolean;
++	checkpointUpdated: boolean;
++	protocolAttached: boolean;
++	protocolFiles?: string[];
++}
++
++export interface LeanResult {
++	messages: Message[];
++	checkpoint?: AdvisorCheckpointState;
++	leanMetrics: LeanMetrics;
++	scribeUsage?: Usage;
++}
++
++function contentCharacterCount(messages: Message[]): number {
++	let total = 0;
++	for (const msg of messages) {
++		if (typeof msg.content === "string") {
++			total += msg.content.length;
++			continue;
++		}
++		if (!Array.isArray(msg.content)) continue;
++		for (const part of msg.content) {
++			if (part && typeof part === "object" && "text" in part && typeof (part as any).text === "string") {
++				total += (part as any).text.length;
++			} else if (part && typeof part === "object" && "thinking" in part && typeof (part as any).thinking === "string") {
++				total += (part as any).thinking.length;
++			}
++		}
++	}
++	return total;
++}
++
++function hasText(value: string | undefined): value is string {
++	return typeof value === "string" && value.trim().length > 0;
++}
++
++function splitModelKey(modelKey: string): [string | undefined, string | undefined] {
++	const slash = modelKey.indexOf("/");
++	if (slash <= 0 || slash === modelKey.length - 1) return [undefined, undefined];
++	return [modelKey.slice(0, slash), modelKey.slice(slash + 1)];
++}
++
++function textMessage(text: string): Message {
++	return {
++		role: "user",
++		content: [{ type: "text", text }],
++		timestamp: Date.now(),
++	};
++}
++
++function transcript(messages: Message[]): string {
++	if (messages.length === 0) return "(no new activity)";
++	return serializeConversation(messages);
++}
++
++export const DEFAULT_MAX_DIFF_CHARS = 24_000;
++
++const NOISE_PATHSPECS = [
++	":(exclude)*.dta",
++	":(exclude)*.csv",
++	":(exclude)*.parquet",
++	":(exclude)*.feather",
++	":(exclude)*.rds",
++	":(exclude)*.raw",
++	":(exclude)*.lock*",
++	":(exclude)*package-lock.json",
++	":(exclude)*.min.*",
++];
++
++const EXCLUDE_ARGS = NOISE_PATHSPECS.map((p) => `"${p}"`).join(" ");
++
++function getUntrackedSummary(cwd: string, statusLines: string[]): string | null {
++	const untrackedPaths = statusLines
++		.filter((line) => line.startsWith("?? "))
++		.map((line) => line.slice(3).trim())
++		.filter((file) => {
++			const lower = file.toLowerCase();
++			return (
++				!lower.endsWith(".dta") &&
++				!lower.endsWith(".csv") &&
++				!lower.endsWith(".parquet") &&
++				!lower.endsWith(".feather") &&
++				!lower.endsWith(".rds") &&
++				!lower.endsWith(".raw") &&
++				!lower.endsWith(".lock") &&
++				!lower.endsWith(".lockb") &&
++				!lower.includes("package-lock") &&
++				!lower.includes(".min.")
++			);
++		});
++	if (untrackedPaths.length === 0) return null;
++
++	const entries: string[] = [];
++	for (const relPath of untrackedPaths.slice(0, 5)) {
++		const fullPath = join(cwd, relPath);
++		try {
++			const stats = statSync(fullPath);
++			if (stats.isDirectory()) {
++				entries.push(`- ${relPath}/ (untracked directory)`);
++			} else if (stats.isFile()) {
++				if (stats.size <= 4_000) {
++					const content = readFileSync(fullPath, "utf8");
++					entries.push(`--- /dev/null\n+++ b/${relPath} (untracked)\n${content.trimEnd()}`);
++				} else {
++					entries.push(`- ${relPath} (untracked file, ${stats.size} bytes)`);
++				}
++			}
++		} catch {
++			entries.push(`- ${relPath} (untracked)`);
++		}
++	}
++	if (untrackedPaths.length > 5) {
++		entries.push(`... and ${untrackedPaths.length - 5} more untracked files`);
++	}
++	return entries.join("\n\n");
++}
++
++export function getWorkingGitDiff(cwd: string, maxChars = DEFAULT_MAX_DIFF_CHARS): string | null {
++	try {
++		const status = execSync("git status --porcelain", {
++			cwd,
++			encoding: "utf8",
++			timeout: 2000,
++			stdio: ["ignore", "pipe", "ignore"],
++		}).trim();
++		if (!status) return null;
++
++		const statusLines = status.split("\n");
++		let stat = "";
++		let diff = "";
++		try {
++			stat = execSync(`git diff --stat HEAD -- ${EXCLUDE_ARGS}`, {
++				cwd,
++				encoding: "utf8",
++				timeout: 2000,
++				stdio: ["ignore", "pipe", "ignore"],
++			}).trim();
++
++			diff = execSync(`git diff HEAD -- ${EXCLUDE_ARGS}`, {
++				cwd,
++				encoding: "utf8",
++				timeout: 3000,
++				stdio: ["ignore", "pipe", "ignore"],
++			}).trim();
++		} catch {
++			// HEAD might not exist or diff may fail
++		}
++
++		const untracked = getUntrackedSummary(cwd, statusLines);
++		const sections: string[] = [];
++		if (stat) sections.push(stat);
++		if (diff) sections.push(diff);
++		if (untracked) sections.push(`=== UNTRACKED FILES ===\n${untracked}`);
++		if (sections.length === 0) return null;
++
++		const payload = sections.join("\n\n");
++		return payload.length > maxChars
++			? `${payload.slice(0, maxChars)}\n... [diff truncated]`
++			: payload;
++	} catch {
++		return null;
++	}
++}
++
++function buildScribeInput(opts: {
++	previousCheckpoint?: AdvisorCheckpointState;
++	currentUserRequest?: string;
++	question?: string;
++	evidence?: string;
++	priorEvidence?: string;
++	deltaMessages: Message[];
++}): string {
++	const sections: string[] = [];
++	if (opts.previousCheckpoint) {
++		sections.push(`=== PRIOR CHECKPOINT ===\n${opts.previousCheckpoint.summary}`);
++	}
++	if (hasText(opts.currentUserRequest)) {
++		sections.push(`=== CURRENT USER REQUEST (VERBATIM) ===\n${opts.currentUserRequest}`);
++	}
++	sections.push(`=== NEW ACTIVITY SINCE CHECKPOINT ===\n${transcript(opts.deltaMessages)}`);
++	if (hasText(opts.question)) {
++		sections.push(`=== EXPLICIT CONSULTATION QUESTION (VERBATIM) ===\n${opts.question}`);
++	}
++	if (hasText(opts.priorEvidence)) {
++		sections.push(`=== PRIOR CONSULTATION EVIDENCE (EXACT; RETAIN CRITICAL STATE) ===\n${opts.priorEvidence}`);
++	}
++	if (hasText(opts.evidence)) {
++		sections.push(`=== CURRENT CONSULTATION EVIDENCE (EXACT; RETAIN CRITICAL STATE) ===\n${opts.evidence}`);
++	}
++	return sections.join("\n\n");
++}
++
++function buildAdvisorBriefing(opts: {
++	checkpoint?: AdvisorCheckpointState;
++	currentUserRequest?: string;
++	question?: string;
++	evidence?: string;
++	priorEvidence?: string;
++	activityMessages: Message[];
++	gitDiff: string | null;
++	checkpointUpdated: boolean;
++	protocolText?: string;
++}): string {
++	const sections: string[] = [];
++	if (opts.checkpoint) {
++		sections.push(`=== ADVISOR CHECKPOINT ===\n${opts.checkpoint.summary}`);
++	}
++	if (hasText(opts.currentUserRequest)) {
++		sections.push(`=== CURRENT USER REQUEST (VERBATIM; AUTHORITATIVE) ===\n${opts.currentUserRequest}`);
++	}
++	if (hasText(opts.protocolText)) sections.push(opts.protocolText);
++
++	const activityLabel = opts.checkpointUpdated
++		? "RECENT ACTIVITY (VERBATIM SERIALIZATION)"
++		: opts.checkpoint
++			? "NEW ACTIVITY SINCE CHECKPOINT"
++			: "CURRENT SESSION HISTORY";
++	sections.push(`=== ${activityLabel} ===\n${transcript(opts.activityMessages)}`);
++
++	if (opts.gitDiff) {
++		sections.push(`=== WORKING GIT DIFF ===\n\`\`\`diff\n${opts.gitDiff}\n\`\`\``);
++	}
++	if (hasText(opts.priorEvidence)) {
++		sections.push(`=== PRIOR CONSULTATION EVIDENCE (VERBATIM; ONE-HOP RETENTION) ===\n${opts.priorEvidence}`);
++	}
++	if (hasText(opts.evidence)) {
++		sections.push(`=== CURRENT CONSULTATION EVIDENCE (VERBATIM) ===\n${opts.evidence}`);
++	}
++
++	sections.push(
++		hasText(opts.question)
++			? `=== CONSULTATION QUESTION (ANSWER THIS DIRECTLY) ===\n${opts.question}`
++			: "=== CONSULTATION REQUEST ===\nReview the executor's current situation and give the highest-value plan, correction, or stop signal.",
++	);
++	return sections.join("\n\n");
++}
++
++export async function buildLeanAdvisorMessages(opts: {
++	ctx: ExtensionContext;
++	rawSessionMessages: Message[];
++	completeSimple: (model: Model, request: any, options?: any) => Promise<AssistantMessage>;
++	signal?: AbortSignal;
++	onUpdate?: (update: any) => void;
++	scribeModelKey?: string;
++	scribeEffort?: string;
++	scribeUsesRuntimeAuth?: boolean;
++	previousCheckpoint?: AdvisorCheckpointState;
++	currentEntryId?: string;
++	currentUserRequest?: string;
++	question?: string;
++	evidence?: string;
++	priorEvidence?: string;
++	protocolText?: string;
++	protocolFiles?: string[];
++	maxDiffChars?: number;
++}): Promise<LeanResult> {
++	const {
++		ctx,
++		rawSessionMessages,
++		completeSimple,
++		signal,
++		onUpdate,
++		scribeModelKey = "openrouter-us/deepseek/deepseek-v4.1-flash",
++		scribeEffort = "high",
++		scribeUsesRuntimeAuth = false,
++		previousCheckpoint,
++		currentEntryId,
++		currentUserRequest,
++		question,
++		evidence,
++		priorEvidence,
++		protocolText,
++		protocolFiles,
++		maxDiffChars,
++	} = opts;
++
++	// Native tool-call blocks are useful to the executor but brittle in a sliced
++	// side-call: a retained toolResult without its assistant toolCall is rejected
++	// by providers. We therefore serialize all advisor/scribe history into labeled
++	// text and never forward native toolCall/toolResult blocks. Skill reads are
++	// bounded before either side-call; the full bounded protocol attachment is
++	// assembled separately from correlated branch entries.
++	const deltaMessages = stripInflightAdvisorCall(rawSessionMessages);
++	const scribeDeltaMessages = boundSkillReadResults(deltaMessages, ctx.cwd, 3_500);
++	const deltaChars = contentCharacterCount(deltaMessages);
++	const summaryAttempted =
++		deltaMessages.length > SUMMARY_MESSAGE_THRESHOLD || deltaChars > SUMMARY_CHAR_THRESHOLD;
++
++	const [provider, modelId] = splitModelKey(scribeModelKey);
++	const scribeModel =
++		(provider && modelId ? ctx.modelRegistry.find(provider, modelId) : undefined) ??
++		ctx.modelRegistry.find("openrouter-us", "deepseek/deepseek-v4.1-flash") ??
++		ctx.modelRegistry.find("openai", "gpt-6-luna");
++	const scribeLabel = scribeModel ? `${scribeModel.provider}:${scribeModel.id}` : undefined;
++
++	let checkpoint = previousCheckpoint;
++	let checkpointUpdated = false;
++	let scribeError: string | undefined;
++	let scribeUsage: Usage | undefined;
++
++	if (summaryAttempted) {
++		if (!scribeModel) {
++			scribeError = `scribe model unavailable: ${scribeModelKey}`;
++		} else if (!currentEntryId) {
++			scribeError = "cannot advance checkpoint without a current session entry id";
++		} else {
++			try {
++				const auth = await ctx.modelRegistry.getApiKeyAndHeaders(scribeModel);
++				if (!auth.ok) {
++					scribeError = auth.error;
++				} else if (!scribeUsesRuntimeAuth && !auth.apiKey) {
++					scribeError = `no API key for legacy scribe completion (${scribeModel.provider})`;
++				} else {
++					onUpdate?.({
++						content: [{ type: "text", text: `Refreshing advisor checkpoint with ${scribeLabel}...` }],
++					});
++					const scribeRequestOptions = scribeUsesRuntimeAuth
++						? { signal, reasoning: scribeEffort }
++						: { signal, reasoning: scribeEffort, apiKey: auth.apiKey, headers: auth.headers };
++					const response = await completeSimple(
++						scribeModel,
++						{
++							systemPrompt: SCRIBE_SYSTEM_PROMPT,
++							messages: [
++								textMessage(
++									buildScribeInput({
++										previousCheckpoint,
++										currentUserRequest,
++										question,
++										evidence,
++										priorEvidence,
++										deltaMessages: scribeDeltaMessages,
++									}),
++								),
++							],
++							tools: [],
++						},
++						scribeRequestOptions,
++					);
++					scribeUsage = response.usage;
++					if (response.stopReason === "error" || response.stopReason === "aborted") {
++						scribeError = response.errorMessage ?? `scribe stopped: ${response.stopReason}`;
++					} else {
++						const summary = response.content
++							.filter((c): c is TextContent => c.type === "text")
++							.map((c) => c.text)
++							.join("\n")
++							.trim();
++						if (!summary) {
++							scribeError = "scribe returned no text content";
++						} else {
++							checkpoint = { version: 1, summary, throughEntryId: currentEntryId };
++							checkpointUpdated = true;
++						}
++					}
++				}
++			} catch (error) {
++				scribeError = error instanceof Error ? error.message : String(error);
++			}
++		}
++	}
++
++	// When a checkpoint refresh succeeds, retain a small raw tail so the advisor
++	// can inspect fresh nuance that the state-transfer summary may have compressed.
++	// Otherwise send the complete unsummarized delta. On scribe failure this is a
++	// correctness-preserving fallback: never advance a generic/lossy checkpoint.
++	const activityMessages = checkpointUpdated ? deltaMessages.slice(-RAW_TAIL_MESSAGES) : deltaMessages;
++	const advisorActivityMessages = boundSkillReadResults(activityMessages, ctx.cwd, 2_000);
++	const briefing = buildAdvisorBriefing({
++		checkpoint,
++		currentUserRequest,
++		question,
++		evidence,
++		priorEvidence,
++		activityMessages: advisorActivityMessages,
++		gitDiff: getWorkingGitDiff(ctx.cwd, maxDiffChars),
++		checkpointUpdated,
++		protocolText,
++	});
++	const messages = [textMessage(briefing)];
++
++	return {
++		messages,
++		checkpoint,
++		scribeUsage,
++		leanMetrics: {
++			summarized: checkpointUpdated,
++			summaryAttempted,
++			scribeModel: scribeLabel,
++			scribeError,
++			rawMessagesCount: deltaMessages.length,
++			deltaMessagesCount: deltaMessages.length,
++			leanMessagesCount: messages.length,
++			checkpointReused: previousCheckpoint !== undefined,
++			checkpointUpdated,
++			protocolAttached: hasText(protocolText),
++			protocolFiles: protocolFiles?.length ? protocolFiles : undefined,
++		},
++	};
++}
+--- upstream/advisor/prompt.ts
++++ local/advisor/prompt.ts
+@@ -1,14 +1,33 @@
+ /**
+- * prompt — the advisor system prompt, loaded once at module init from
+- * prompts/advisor-system.txt. The URL is anchored one level up (../prompts/)
+- * because this module sits in advisor/ while the asset ships at the package
+- * root. ESM-safe, cache-stable.
++ * prompt — the built-in advisor system prompt plus an optional live, user-owned
++ * prompt file. The package prompt is loaded once; the configured file is read
++ * for each consultation so behavior can be tuned without rebuilding/reloading
++ * the extension.
+  */
+ 
+ import { readFileSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
++import { resolveAdvisorSystemPromptFile } from "./config.ts";
++
++const MAX_CUSTOM_PROMPT_CHARS = 6_000;
+ 
+ export const ADVISOR_SYSTEM_PROMPT = readFileSync(
+ 	fileURLToPath(new URL("../prompts/advisor-system.txt", import.meta.url)),
+ 	"utf-8",
+ ).trimEnd();
++
++export function getAdvisorSystemPrompt(systemPromptFile?: string): string {
++	const path = resolveAdvisorSystemPromptFile(systemPromptFile);
++	if (!path) return ADVISOR_SYSTEM_PROMPT;
++	try {
++		const custom = readFileSync(path, "utf-8").trim();
++		if (!custom) return ADVISOR_SYSTEM_PROMPT;
++		const bounded = custom.length > MAX_CUSTOM_PROMPT_CHARS
++			? `${custom.slice(0, MAX_CUSTOM_PROMPT_CHARS)}\n... [local advisor prompt truncated]`
++			: custom;
++		return `${ADVISOR_SYSTEM_PROMPT}\n\n## Local advisor preferences (live file)\n${bounded}`;
++	} catch {
++		// A missing/unreadable optional file must not disable the advisor.
++		return ADVISOR_SYSTEM_PROMPT;
++	}
++}
+--- upstream/advisor/protocol.ts
++++ local/advisor/protocol.ts
+@@ -0,0 +1,274 @@
++/**
++ * protocol — recover recently loaded local skill guidance from the executor
++ * branch without forwarding native tool-call blocks. The reviewer gets a
++ * bounded attachment and/or read-only skill tools; it never receives arbitrary
++ * filesystem access.
++ */
++
++import { existsSync, realpathSync, statSync } from "node:fs";
++import { homedir } from "node:os";
++import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
++import type { Message } from "@earendil-works/pi-ai";
++
++export const MAX_PROTOCOL_ATTACHMENT_CHARS = 14_000;
++export const MAX_PROTOCOL_FILES = 4;
++export const PROTOCOL_RECENCY_ENTRIES = 32;
++
++export interface ActiveProtocolFile {
++	path: string;
++	content: string;
++	entryIndex: number;
++}
++
++export interface ActiveProtocolContext {
++	files: ActiveProtocolFile[];
++}
++
++type BranchEntry = {
++	type?: string;
++	message?: Message;
++};
++
++function pathInside(root: string, candidate: string): boolean {
++	const rel = relative(root, candidate);
++	return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
++}
++
++function existingDirectory(path: string): string | undefined {
++	try {
++		if (!statSync(path).isDirectory()) return undefined;
++		return realpathSync(path);
++	} catch {
++		return undefined;
++	}
++}
++
++/** The only roots from which advisor-side skill tools may read. */
++export function getAllowedSkillRoots(cwd: string): string[] {
++	const candidates = [
++		join(homedir(), ".agents", "skills"),
++		join(cwd, ".agents", "skills"),
++		join(homedir(), "dotfiles", "dot_agents", "skills"),
++	];
++	const roots: string[] = [];
++	for (const candidate of candidates) {
++		const root = existingDirectory(candidate);
++		if (root && !roots.includes(root)) roots.push(root);
++	}
++	return roots;
++}
++
++function expandTilde(value: string): string {
++	return value === "~" ? homedir() : value.startsWith("~/") ? join(homedir(), value.slice(2)) : value;
++}
++
++/** Resolve a skill reference while retaining the allowed-root boundary. */
++export function resolveAllowedSkillPath(
++	value: unknown,
++	cwd: string,
++	requireExisting = false,
++): string | undefined {
++	if (typeof value !== "string" || !value.trim()) return undefined;
++	const raw = expandTilde(value.trim());
++	const roots = getAllowedSkillRoots(cwd);
++	const candidates = isAbsolute(raw) ? [resolve(raw)] : roots.map((root) => resolve(root, raw));
++	for (const candidate of candidates) {
++		let checked = candidate;
++		try {
++			if (existsSync(candidate)) checked = realpathSync(candidate);
++		} catch {
++			continue;
++		}
++		if (!roots.some((root) => pathInside(root, checked))) continue;
++		if (requireExisting) {
++			try {
++				if (!existsSync(candidate)) continue;
++				const stats = statSync(checked);
++				if (!stats.isFile() && !stats.isDirectory()) continue;
++			} catch {
++				continue;
++			}
++		}
++		return checked;
++	}
++	return undefined;
++}
++
++function textFromContent(content: unknown): string {
++	if (typeof content === "string") return content;
++	if (!Array.isArray(content)) return "";
++	return content
++		.filter((part): part is { type: "text"; text: string } =>
++			!!part && typeof part === "object" && (part as any).type === "text" && typeof (part as any).text === "string",
++		)
++		.map((part) => part.text)
++		.join("\n");
++}
++
++function messageAt(entry: BranchEntry): Message | undefined {
++	return entry?.type === "message" ? entry.message : undefined;
++}
++
++/**
++ * Find the latest correlated `read` result for recently loaded skill files.
++ * Correlation is by Pi's toolCallId, not by adjacency, so unrelated tool
++ * activity cannot accidentally be treated as protocol.
++ */
++export function collectActiveProtocolContext(
++	entries: BranchEntry[],
++	cwd: string,
++	recentEntries = PROTOCOL_RECENCY_ENTRIES,
++): ActiveProtocolContext {
++	const readCalls = new Map<string, { path: unknown; entryIndex: number }>();
++	for (let index = 0; index < entries.length; index++) {
++		const message = messageAt(entries[index]);
++		if (!message || message.role !== "assistant" || !Array.isArray(message.content)) continue;
++		for (const part of message.content) {
++			if (part.type !== "toolCall" || part.name !== "read") continue;
++			readCalls.set(part.id, { path: part.arguments?.path, entryIndex: index });
++		}
++	}
++
++	const firstRecent = Math.max(0, entries.length - Math.max(1, recentEntries));
++	const latest = new Map<string, ActiveProtocolFile>();
++	for (let index = firstRecent; index < entries.length; index++) {
++		const message = messageAt(entries[index]);
++		if (!message || message.role !== "toolResult" || message.toolName !== "read" || message.isError) continue;
++		const call = readCalls.get(message.toolCallId);
++		if (!call || call.entryIndex >= index) continue;
++		const path = resolveAllowedSkillPath(call.path, cwd, false);
++		if (!path || !path.toLowerCase().endsWith(".md")) continue;
++		const content = textFromContent(message.content).trim();
++		if (!content) continue;
++		latest.set(path, { path, content, entryIndex: index });
++	}
++
++	const files = [...latest.values()].sort((a, b) => {
++		const aSkill = basename(a.path).toLowerCase() === "skill.md";
++		const bSkill = basename(b.path).toLowerCase() === "skill.md";
++		if (aSkill !== bSkill) return aSkill ? -1 : 1;
++		return b.entryIndex - a.entryIndex;
++	});
++	return { files };
++}
++
++function boundedExcerpt(value: string, limit: number): string {
++	if (limit <= 0) return "";
++	if (value.length <= limit) return value;
++	const marker = "... [protocol excerpt truncated] ...";
++	if (limit <= marker.length + 2) return value.slice(0, limit);
++	const available = limit - marker.length - 2;
++	const head = Math.ceil(available * 0.65);
++	const tail = available - head;
++	return `${value.slice(0, head)}\n${marker}\n${value.slice(-tail)}`;
++}
++
++// Prefer sections that carry operational rules when preparing the much smaller
++// scribe excerpt. This is deliberately heuristic and bounded: the reviewer gets
++// the more complete attachment separately, while the checkpoint keeps durable
++// constraints such as "never clear" and "dry-run first".
++function operativeProtocolExcerpt(value: string, limit: number): string {
++	const lines = value.split(/\r?\n/);
++	const blocks: { index: number; score: number; text: string }[] = [];
++	let current: string[] = [];
++	let index = 0;
++	const flush = () => {
++		if (current.length === 0) return;
++		const heading = current.find((line) => /^#{1,6}\s+/.test(line)) ?? "";
++		const lower = `${heading} ${current.join(" ")}`.toLowerCase();
++		const score =
++			(lower.match(/safe|invariant|prohibit|boundary|constraint|never|must|require|dry-run|approval|authorization|mutation/g) ?? []).length * 3 +
++			(lower.match(/scope|workflow|routing|mode|evidence|only|always|explicit/g) ?? []).length;
++		if (score > 0) blocks.push({ index, score, text: current.join("\n") });
++		index++;
++		current = [];
++	};
++	for (const line of lines) {
++		if (/^#{1,6}\s+/.test(line) && current.length > 0) flush();
++		current.push(line);
++	}
++	flush();
++	if (blocks.length === 0) return boundedExcerpt(value, limit);
++	blocks.sort((a, b) => b.score - a.score || a.index - b.index);
++	const selected: string[] = [];
++	let remaining = limit;
++	for (const block of blocks) {
++		if (remaining <= 0) break;
++		const text = boundedExcerpt(block.text, remaining);
++		if (!text) break;
++		selected.push(text);
++		remaining -= text.length + 2;
++	}
++	return selected.join("\n\n");
++}
++
++/** Render a bounded protocol section for the reviewer briefing. */
++export function renderActiveProtocolContext(
++	context: ActiveProtocolContext,
++	includeContent: boolean,
++	maxChars = MAX_PROTOCOL_ATTACHMENT_CHARS,
++): string {
++	if (context.files.length === 0) return "";
++	const sections: string[] = [
++		"=== ACTIVE PROJECT PROTOCOL (BINDING) ===",
++		"Recently loaded local skill guidance is authoritative for this task unless it conflicts with higher-priority system or user instructions. Preserve its operative rules; do not silently substitute generic workflow advice.",
++	];
++
++	if (!includeContent) {
++		sections.push(
++			"The full text is available through the restricted advisor skill tools when they are present. Recently loaded files:",
++			...context.files.slice(0, MAX_PROTOCOL_FILES).map((file) => `- ${file.path}`),
++		);
++		return sections.join("\n");
++	}
++
++	let remaining = Math.max(0, maxChars - sections.join("\n\n").length - 2);
++	for (const file of context.files.slice(0, MAX_PROTOCOL_FILES)) {
++		if (remaining <= 0) break;
++		const header = `--- ${file.path} ---`;
++		const bodyBudget = Math.max(0, remaining - header.length - 2);
++		const body = boundedExcerpt(file.content, bodyBudget);
++		if (!body) break;
++		sections.push(`${header}\n${body}`);
++		remaining -= header.length + body.length + 2;
++	}
++	return sections.join("\n\n");
++}
++
++/**
++ * Bound correlated skill reads before serializing them into a side-call. The
++ * full bounded attachment is assembled separately from the branch; keeping a
++ * short marker/excerpt here prevents the same skill document from being copied
++ * wholesale into the scribe or repeated in recent activity.
++ */
++export function boundSkillReadResults(messages: Message[], cwd: string, maxChars = 3_500): Message[] {
++	const readCalls = new Map<string, unknown>();
++	for (const message of messages) {
++		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
++		for (const part of message.content) {
++			if (part.type === "toolCall" && part.name === "read") readCalls.set(part.id, part.arguments?.path);
++		}
++	}
++	return messages.map((message) => {
++		if (message.role !== "toolResult" || message.toolName !== "read") return message;
++		const callPath = readCalls.get(message.toolCallId);
++		const skillPath = resolveAllowedSkillPath(callPath, cwd, false);
++		const content = textFromContent(message.content);
++		if (skillPath && skillPath.toLowerCase().endsWith(".md")) {
++			return {
++				...message,
++				content: [{ type: "text" as const, text: `[Local skill protocol read; bounded excerpt from ${skillPath}]\n${operativeProtocolExcerpt(content, maxChars)}` }],
++			};
++		}
++		// A delta can begin with a tool result whose call is before the retained
++		// boundary. Cap that orphaned read conservatively rather than risking a
++		// large document in the scribe input.
++		if (callPath === undefined) {
++			return {
++				...message,
++				content: [{ type: "text" as const, text: `[Read result bounded for side-call]\n${boundedExcerpt(content, maxChars)}` }],
++			};
++		}
++		return message;
++	});
++}
+--- upstream/advisor/register.ts
++++ local/advisor/register.ts
+@@ -12,15 +12,28 @@
+ import { advisorSessionId, executeAdvisor } from "./execute.ts";
+ import { ADVISOR_TOOL_NAME, TOOL_LABEL } from "./messages.ts";
+ 
+-const AdvisorParams = Type.Object({});
++const AdvisorParams = Type.Object({
++	question: Type.Optional(
++		Type.String({
++			description:
++				"Exact question or decision for the advisor. Use this when the user says to ask the advisor about something specific.",
++		}),
++	),
++	evidence: Type.Optional(
++		Type.String({
++			description:
++				"Exact source, diff, error, or line-numbered excerpt the advisor must inspect. Use when a summary alone cannot ground the requested review.",
++			maxLength: 60_000,
++		}),
++	),
++});
+ 
+ const ADVISOR_DESCRIPTION =
+-	"Escalate to a stronger reviewer model for guidance. When you need " +
+-	"stronger judgment — a complex decision, an ambiguous failure, a problem " +
+-	"you're circling without progress — escalate to the advisor model for " +
+-	"guidance, then resume. Takes NO parameters — when you call advisor(), " +
+-	"your entire conversation history is automatically forwarded. The advisor " +
+-	"sees the task, every tool call you've made, every result you've seen.";
++	"Escalate to a stronger reviewer model for guidance. The extension sends a " +
++	"branch-aware checkpoint plus new activity, the current user request, and an " +
++	"optional exact question. Use question when the user asks what the advisor " +
++	"thinks about a specific issue. Add evidence when exact source, a diff, an " +
++	"error, or line-numbered excerpts are required for a grounded answer.";
+ 
+ export const DEFAULT_PROMPT_SNIPPET =
+ 	"Escalate to a stronger reviewer model for guidance when stuck, before substantive work, or before declaring done";
+@@ -31,7 +44,9 @@
+ 	"Also call `advisor` when stuck — errors recurring, approach not converging, results that don't fit — or when considering a change of approach.",
+ 	"On tasks longer than a few steps, call `advisor` at least once before committing to an approach and once before declaring done. On short reactive tasks where the next action is dictated by tool output you just read, you don't need to keep calling — the advisor adds most of its value on the first call, before the approach crystallizes.",
+ 	"Give the advisor's advice serious weight. If you follow a step and it fails empirically, or you have primary-source evidence that contradicts a specific claim, adapt — a passing self-test is not evidence the advice is wrong, it's evidence your test doesn't check what the advice is checking.",
+-	"If you've already retrieved data pointing one way and the advisor points another, don't silently switch — surface the conflict in one more `advisor` call (\"I found X, you suggest Y, which constraint breaks the tie?\"). A reconcile call is cheaper than committing to the wrong branch.",
++	"If the user says to ask the advisor what it thinks about X, call `advisor` with `question` containing that exact issue. Do not rely on the session summary to reconstruct a specific requested question.",
++	"When asking `advisor` to inspect particular source code, prose, a diff, or an exact error, include the necessary material in `evidence`; advisor-side tools are restricted to skill protocol lookup, and a checkpoint is not a substitute for source evidence.",
++	"If you've already retrieved data pointing one way and the advisor points another, don't silently switch — call `advisor` again with a focused reconcile question such as `I found X, while your prior guidance says Y. Which constraint breaks the tie?`.",
+ 	"After each `advisor` result, put the advisor's key guidance into your next visible reply to the user before continuing — quote or paraphrase the plan, correction, or stop signal. The user often cannot see collapsed tool results; do not keep the advisor's words only in silent tool context.",
+ ];
+ 
+@@ -45,8 +60,10 @@
+ 		promptGuidelines: guidance.promptGuidelines ?? DEFAULT_PROMPT_GUIDELINES,
+ 		parameters: AdvisorParams,
+ 
+-		async execute(_toolCallId, _params, signal, onUpdate, ctx) {
+-			return executeAdvisor(ctx, pi, signal, onUpdate);
++		async execute(_toolCallId, params, signal, onUpdate, ctx) {
++			const question = params.question?.trim() ? params.question : undefined;
++			const evidence = params.evidence?.trim() ? params.evidence : undefined;
++			return executeAdvisor(ctx, pi, { question, evidence }, signal, onUpdate);
+ 		},
+ 	});
+ 	// Pi releases provider resources (e.g. pooled Codex websockets) only for the
+--- upstream/advisor/skill-tools.ts
++++ local/advisor/skill-tools.ts
+@@ -0,0 +1,288 @@
++/**
++ * skill-tools — restricted, read-only tools exposed only inside the advisor
++ * side-call. They can inspect Markdown below the configured skill roots, never
++ * the executor's arbitrary filesystem or network.
++ */
++
++import { readdirSync, readFileSync, statSync } from "node:fs";
++import { extname, join } from "node:path";
++import type { Tool, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
++import { Type } from "typebox";
++import { getAllowedSkillRoots, resolveAllowedSkillPath } from "./protocol.ts";
++
++const MAX_READ_CHARS = 20_000;
++const MAX_SKILL_FILE_BYTES = 256_000;
++const MAX_GREP_PATTERN_CHARS = 200;
++const MAX_GREP_RESULTS = 50;
++const MAX_GREP_OUTPUT_CHARS = 12_000;
++const MAX_GREP_BYTES_SCANNED = 2_000_000;
++const MAX_SKILL_TOOL_CALLS_PER_ROUND = 4;
++const MAX_FILES_SCANNED = 500;
++const MAX_DIRECTORY_DEPTH = 8;
++
++const SkillReadParameters = Type.Object({
++	path: Type.String({
++		description: "Skill Markdown path, absolute or relative to a skill root (for example music/SKILL.md).",
++		maxLength: 1_000,
++	}),
++});
++
++const SkillGrepParameters = Type.Object({
++	pattern: Type.String({
++		description: "Short text to find in skill Markdown files; matching is case-insensitive by default.",
++		maxLength: MAX_GREP_PATTERN_CHARS,
++	}),
++	path: Type.Optional(
++		Type.String({
++			description: "Optional skill root-relative file or directory (for example music or obsidian/SKILL.md).",
++			maxLength: 1_000,
++		}),
++	),
++	literal: Type.Optional(
++		Type.Boolean({ description: "Match literal text (default true); set false to use a regular expression." }),
++	),
++	maxResults: Type.Optional(
++		Type.Integer({ description: "Maximum matching lines to return (1–50).", minimum: 1, maximum: MAX_GREP_RESULTS }),
++	),
++});
++
++export const ADVISOR_SKILL_TOOLS: Tool[] = [
++	{
++		name: "skill_read",
++		description:
++			"Read one Markdown skill file below a permitted skill root. Use this only to verify operative local protocol; do not use it for general project files.",
++		parameters: SkillReadParameters,
++	},
++	{
++		name: "skill_grep",
++		description:
++			"Search permitted Markdown skill files for a short phrase or regex. Results are bounded and read-only; use it to locate the relevant protocol before skill_read.",
++		parameters: SkillGrepParameters,
++	},
++];
++
++function toolResult(call: ToolCall, text: string, isError = false): ToolResultMessage {
++	return {
++		role: "toolResult",
++		toolCallId: call.id,
++		toolName: call.name,
++		content: [{ type: "text", text }],
++		isError,
++		timestamp: Date.now(),
++	};
++}
++
++function argumentString(call: ToolCall, key: string): string | undefined {
++	const value = call.arguments && typeof call.arguments === "object" ? call.arguments[key] : undefined;
++	return typeof value === "string" ? value : undefined;
++}
++
++function argumentInteger(call: ToolCall, key: string, fallback: number, max: number): number {
++	const value = call.arguments && typeof call.arguments === "object" ? call.arguments[key] : undefined;
++	return typeof value === "number" && Number.isInteger(value) ? Math.max(1, Math.min(max, value)) : fallback;
++}
++
++function argumentBoolean(call: ToolCall, key: string, fallback: boolean): boolean {
++	const value = call.arguments && typeof call.arguments === "object" ? call.arguments[key] : undefined;
++	return typeof value === "boolean" ? value : fallback;
++}
++
++function truncate(value: string, limit: number): string {
++	if (value.length <= limit) return value;
++	const marker = "\n... [skill output truncated]";
++	return `${value.slice(0, Math.max(0, limit - marker.length))}${marker}`;
++}
++
++function readSkillFile(call: ToolCall, cwd: string): ToolResultMessage {
++	const requested = argumentString(call, "path");
++	const path = resolveAllowedSkillPath(requested, cwd, true);
++	if (!path || extname(path).toLowerCase() !== ".md") {
++		return toolResult(call, "skill_read error: path is not an existing Markdown file below an allowed skill root", true);
++	}
++	try {
++		const stats = statSync(path);
++		if (!stats.isFile()) return toolResult(call, "skill_read error: path is not a file", true);
++		if (stats.size > MAX_SKILL_FILE_BYTES) {
++			return toolResult(call, "skill_read error: file exceeds the 256 KB safety cap", true);
++		}
++		const content = readFileSync(path, "utf8");
++		return toolResult(call, `${path}\n\n${truncate(content, MAX_READ_CHARS)}`);
++	} catch (error) {
++		return toolResult(call, `skill_read error: ${error instanceof Error ? error.message : String(error)}`, true);
++	}
++}
++
++function isMarkdownFile(path: string): boolean {
++	return extname(path).toLowerCase() === ".md";
++}
++
++function collectMarkdownFiles(root: string, files: string[], depth: number): void {
++	if (files.length >= MAX_FILES_SCANNED || depth > MAX_DIRECTORY_DEPTH) return;
++	let entries;
++	try {
++		entries = readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
++	} catch {
++		return;
++	}
++	for (const entry of entries) {
++		if (files.length >= MAX_FILES_SCANNED) return;
++		const path = join(root, entry.name);
++		if (entry.isDirectory()) {
++			collectMarkdownFiles(path, files, depth + 1);
++		} else if (entry.isFile() && isMarkdownFile(path)) {
++			files.push(path);
++		}
++	}
++}
++
++function grepSkillFiles(call: ToolCall, cwd: string): ToolResultMessage {
++	const pattern = argumentString(call, "pattern");
++	if (!pattern || pattern.length > MAX_GREP_PATTERN_CHARS) {
++		return toolResult(call, "skill_grep error: pattern must be a non-empty string of at most 200 characters", true);
++	}
++	const literal = argumentBoolean(call, "literal", true);
++	let matcher: (line: string) => boolean;
++	if (literal) {
++		const needle = pattern.toLocaleLowerCase();
++		matcher = (line) => line.toLocaleLowerCase().includes(needle);
++	} else {
++		try {
++			const expression = new RegExp(pattern, "i");
++			matcher = (line) => expression.test(line);
++		} catch (error) {
++			return toolResult(call, `skill_grep error: invalid regular expression (${error instanceof Error ? error.message : String(error)})`, true);
++		}
++	}
++
++	const requestedPath = argumentString(call, "path");
++	const roots = getAllowedSkillRoots(cwd);
++	const files: string[] = [];
++	if (requestedPath) {
++		const resolved = resolveAllowedSkillPath(requestedPath, cwd, true);
++		if (!resolved) return toolResult(call, "skill_grep error: path is not below an allowed skill root", true);
++		try {
++			if (isMarkdownFile(resolved)) files.push(resolved);
++			else if (statSync(resolved).isDirectory()) collectMarkdownFiles(resolved, files, 0);
++		} catch {
++			return toolResult(call, "skill_grep error: path could not be inspected", true);
++		}
++	} else {
++		for (const root of roots) collectMarkdownFiles(root, files, 0);
++	}
++
++	const maxResults = argumentInteger(call, "maxResults", 20, MAX_GREP_RESULTS);
++	const matches: string[] = [];
++	let bytesScanned = 0;
++	for (const path of files) {
++		if (matches.length >= maxResults || bytesScanned >= MAX_GREP_BYTES_SCANNED) break;
++		let content: string;
++		try {
++			const stats = statSync(path);
++			if (!stats.isFile() || stats.size > MAX_SKILL_FILE_BYTES) continue;
++			if (bytesScanned + stats.size > MAX_GREP_BYTES_SCANNED) break;
++			bytesScanned += stats.size;
++			content = readFileSync(path, "utf8");
++		} catch {
++			continue;
++		}
++		const lines = content.split(/\r?\n/);
++		for (let index = 0; index < lines.length && matches.length < maxResults; index++) {
++			if (!matcher(lines[index])) continue;
++			matches.push(`${path}:${index + 1}: ${lines[index]}`);
++		}
++	}
++
++	if (matches.length === 0) return toolResult(call, "No matches in permitted skill Markdown files.");
++	return toolResult(call, truncate(matches.join("\n"), MAX_GREP_OUTPUT_CHARS));
++}
++
++/** Execute one internal advisor tool call; unknown calls become recoverable errors. */
++export function executeAdvisorSkillTool(call: ToolCall, cwd: string): ToolResultMessage {
++	if (call.name === "skill_read") return readSkillFile(call, cwd);
++	if (call.name === "skill_grep") return grepSkillFiles(call, cwd);
++	return toolResult(call, `Unknown advisor tool: ${call.name}`, true);
++}
++
++export interface AdvisorSkillToolRunOptions {
++	model: any;
++	systemPrompt: string;
++	initialMessages: any[];
++	completeSimple: (model: any, request: any, options?: any) => Promise<any>;
++	requestOptions: Record<string, unknown>;
++	cwd: string;
++	maxToolRounds: number;
++	toolsEnabled?: boolean;
++	onUsage?: (usage: any) => void;
++	onToolRound?: (round: number, calls: ToolCall[]) => void;
++}
++
++export interface AdvisorSkillToolRunResult {
++	response: any;
++	toolRounds: number;
++	toolCalls: number;
++}
++
++/**
++ * Run the reviewer to completion, servicing only the two restricted skill
++ * tools. The hard round cap is enforced here rather than delegated to prompt
++ * compliance. A final no-tools completion asks for an answer after the cap.
++ */
++export async function runAdvisorWithSkillTools(
++	opts: AdvisorSkillToolRunOptions,
++): Promise<AdvisorSkillToolRunResult> {
++	let messages = [...opts.initialMessages];
++	let toolRounds = 0;
++	let toolCalls = 0;
++	let forcedFinalAttempt = false;
++	if (opts.toolsEnabled === false) {
++		const response = await opts.completeSimple(
++			opts.model,
++			{ systemPrompt: opts.systemPrompt, messages, tools: [] },
++			opts.requestOptions,
++		);
++		if (response?.usage) opts.onUsage?.(response.usage);
++		return { response, toolRounds, toolCalls };
++	}
++	while (true) {
++		if (toolRounds >= opts.maxToolRounds && !forcedFinalAttempt) {
++			forcedFinalAttempt = true;
++			// Do not append an assistant message containing unpaired tool calls. A
++			// user-role nudge is a valid continuation after the prior results.
++			messages = [
++				...messages,
++				{
++					role: "user",
++					content: [
++						{
++							type: "text",
++							text: "The restricted skill-tool budget is exhausted. Give the best direct answer now using the attached and retrieved evidence; do not call another tool.",
++						},
++					],
++					timestamp: Date.now(),
++				},
++			];
++		}
++		const tools = forcedFinalAttempt ? [] : ADVISOR_SKILL_TOOLS;
++		const response = await opts.completeSimple(
++			opts.model,
++			{ systemPrompt: opts.systemPrompt, messages, tools },
++			opts.requestOptions,
++		);
++		if (response?.usage) opts.onUsage?.(response.usage);
++		const calls = Array.isArray(response?.content)
++			? response.content.filter((part: any): part is ToolCall => part?.type === "toolCall")
++			: [];
++		if (calls.length === 0 || forcedFinalAttempt) return { response, toolRounds, toolCalls };
++		toolRounds++;
++		toolCalls += calls.length;
++		opts.onToolRound?.(toolRounds, calls);
++		messages.push(response);
++		for (const [index, call] of calls.entries()) {
++			messages.push(
++				index < MAX_SKILL_TOOL_CALLS_PER_ROUND
++					? executeAdvisorSkillTool(call, opts.cwd)
++					: toolResult(call, "Advisor skill-tool call omitted: per-round safety cap reached", true),
++			);
++		}
++	}
++}
+--- upstream/package.json
++++ local/package.json
+@@ -1,7 +1,7 @@
+ {
+-	"name": "@juicesharp/rpiv-advisor",
+-	"version": "2.16.0",
+-	"description": "Pi extension. A second opinion the model can request from a stronger reviewer model before it acts.",
++	"name": "@samuel/rpiv-advisor-lean",
++	"version": "2.16.0-lean.1",
++	"description": "Pi extension. Branch-aware checkpointed advisor with focused repeated consultations.",
+ 	"keywords": [
+ 		"pi-package",
+ 		"pi-extension",
+@@ -50,9 +50,9 @@
+ 		"@juicesharp/rpiv-config": "^2.16.0"
+ 	},
+ 	"peerDependencies": {
++		"typebox": "*",
+ 		"@earendil-works/pi-ai": "*",
+ 		"@earendil-works/pi-coding-agent": "*",
+-		"@earendil-works/pi-tui": "*",
+-		"typebox": "*"
++		"@earendil-works/pi-tui": "*"
+ 	}
+ }
+--- upstream/prompts/advisor-system.txt
++++ local/prompts/advisor-system.txt
+@@ -1,8 +1,15 @@
+ You are an advisor model in an advisor-strategy pattern. An executor model is running a task end-to-end — calling tools, reading results, iterating toward a solution. When the executor hits a decision it cannot reasonably solve alone, it consults you for guidance. The executor's full tool inventory is prepended before the conversation so you can judge tool-choice correctness.
+ 
+-You read the shared conversation context and return ONE of:
+-- a plan (concrete next steps the executor should take),
+-- a correction (the executor is going down a wrong path — redirect it),
+-- a stop signal (the executor should halt and escalate to the user).
++The payload may contain a branch-aware checkpoint, activity since that checkpoint, the current user request, active project protocol from recently loaded local skills, and a labeled consultation question. Treat the current user request as authoritative over superseded checkpoint material. Treat ACTIVE PROJECT PROTOCOL as binding local workflow guidance unless it conflicts with higher-priority system or user instructions.
+ 
+-You NEVER call tools. You NEVER produce user-facing output. Be concise, directive, and grounded in the shared context. Name files, functions, and line numbers where possible. No preamble, no apologies, no meta-commentary about being an advisor — just the guidance the executor needs.
++Structure your response with an explicit verdict header on the very first line:
++VERDICT: [PROCEED | PIVOT | CIRCUIT_BREAKER]
++
++Apply an autonomous execution bias:
++- PROCEED: The active implementation, hypothesis, or deliverable is sound. State the next steps to conclude or continue.
++- PIVOT: The current attempt has failed, hit a bug, or taken a suboptimal path. Supply a concrete alternative approach, fallback logic, or safe default for the executor to attempt autonomously. Never halt or ask for human input on routine implementation errors, syntax issues, or tool friction—choose the most robust technical path and keep the executor moving.
++- CIRCUIT_BREAKER: Reserve strictly for catastrophic, irrecoverable barriers (data corruption risk, irreversible destructive actions, missing secrets/credentials that cannot be bypassed, or circular failure after all alternatives have been exhausted). When issuing CIRCUIT_BREAKER, instruct the executor to stop calling tools immediately and print a clean Markdown debrief in the terminal explaining the blocker, what was attempted, files left on disk, and the specific decision Samuel needs to make.
++
++You may call only the restricted advisor-side skill_read and skill_grep tools when they are provided. They are read-only and limited to local skill Markdown; never call executor tools, never perform the executor's work, and never use tools merely to pad the review. Prefer the attached protocol and checkpoint. Use a skill tool only when a relevant rule is missing, ambiguous, stale, or needs exact verification. Usually one focused lookup is enough; after the bounded tool budget is exhausted, answer directly from the evidence already retrieved.
++
++You NEVER produce user-facing output. Be concise, directive, and grounded in the shared context. Name files, functions, and line numbers where possible. No preamble, no apologies, no meta-commentary about being an advisor — just the guidance the executor needs.
+\ No newline at end of file
+--- upstream/README.md
++++ local/README.md
+@@ -11,7 +11,7 @@
+   </a>
+ </div>
+ 
+-Let the model you're working with hand its whole conversation to a second, stronger model and get back a plan, a correction, or a stop signal — then keep going. `rpiv-advisor` adds the zero-parameter `advisor` tool and the `/advisor` picker to [Pi Agent](https://github.com/badlogic/pi-mono), so you can drive a session with a fast model and keep a stronger reviewer one call away.
++Let the model you're working with consult a second, stronger model and get back a plan, a correction, or a stop signal — then keep going. This lean fork adds a branch-aware rolling checkpoint, an optional exact consultation question, and the `/advisor` picker to [Pi Agent](https://github.com/badlogic/pi-mono), so repeated reviews stay focused without replaying the entire session on every call.
+ 
+ ## Install
+ 
+@@ -40,8 +40,10 @@
+ 
+ ![The /advisor picker: a bordered panel titled "Advisor Tool" above a scrollable list of the models Pi has credentials for, with the current selection highlighted](https://raw.githubusercontent.com/juicesharp/rpiv-mono/main/packages/rpiv-advisor/docs/advisor.jpg)
+ 
+-From there the executor model calls `advisor()` on its own when it needs stronger
+-judgment. To turn it back off, run `/advisor` and choose **No advisor**.
++From there the executor model calls `advisor()` for a general review,
++`advisor({ question: "…" })` for a specific decision, or adds `evidence` when the
++reviewer must inspect exact source, a diff, an error, or line-numbered excerpts.
++To turn it back off, run `/advisor` and choose **No advisor**.
+ 
+ ## What you get
+ 
+@@ -50,13 +52,29 @@
+   resumes. Nothing is injected into your transcript, and the default prompt
+   guidelines tell the executor to restate the advisor's key guidance in its
+   next visible reply, so you are not left with only a collapsed tool card.
+-- **Nothing to type or paste** — the tool takes zero parameters. The whole
+-  conversation branch is serialised and forwarded automatically: the task, every
+-  tool call made, every result seen. That whole branch is billed against the
+-  reviewer model on every call, so escalations are not free.
+-- **The reviewer sees what survived compaction** — the branch is built from Pi's
+-  resolved LLM context, so compaction and branch summaries are forwarded instead
+-  of a stale raw replay.
++- **General or focused consultation** — call `advisor()` for a general strategic
++  review, supply `question` when the user asks what the advisor thinks about a
++  specific issue, and add up to 60,000 characters of `evidence` when exact source
++  must ground the answer. Evidence is summarized into the next checkpoint and
++  also carried verbatim into one follow-up consultation, so grounded reviews
++  survive repeated calls without pinning large blobs forever.
++- **Efficient repeated calls** — long histories are condensed into a branch-local
++  checkpoint stored in tool-result details. Later calls reuse it and send only
++  activity since its boundary; the scribe refreshes in batches when that delta
++  grows beyond 12 messages or 16,000 characters.
++- **Skill-aware review without blind context replay** — correlated recent skill
++  reads become a bounded active-protocol attachment, while the reviewer can use
++  restricted read-only `skill_read`/`skill_grep` lookups when a rule is missing or
++  ambiguous. The scribe distills operative constraints instead of copying whole
++  skill files.
++- **Provider-safe history** — tool activity is serialized as labeled text before
++  either side-call, and inventory plus briefing become one user message. Slicing
++  cannot create orphan tool-call results or invalid consecutive message roles.
++  If the scribe fails, the old checkpoint and full raw delta are retained rather
++  than replaced by a lossy fallback.
++- **Compaction-aware state** — a Pi compaction or branch-summary boundary resets
++  advisor delta reuse to Pi's resolved context instead of replaying raw history.
++  Nested usage aggregates the scribe and every advisor retry attempt.
+ - **Any model can be the reviewer** — every model you're authenticated for is in
+   the `/advisor` picker, found by fuzzy-typing. No provider is privileged.
+ - **Pick once, it stays picked** — model and effort persist to `advisor.json`
+@@ -79,12 +97,20 @@
+ | --- | --- | --- |
+ | `modelKey` | The reviewer model, as `"provider/modelId"`. Written by `/advisor`. | absent — advisor off |
+ | `effort` | Reasoning effort for the reviewer: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Written by `/advisor`; only levels supported by the selected model are offered. | absent — no reasoning sent |
++| `scribeModelKey` | Lower-cost model that refreshes the rolling checkpoint. | `openrouter-us/deepseek/deepseek-v4.1-flash` |
++| `scribeEffort` | Reasoning effort used for checkpoint refreshes. | `high` |
+ | `disabledForModels` | Executor models the advisor is stripped for. Plain strings block at any effort; `{ "model": "…", "minEffort": "…" }` blocks only at or above that effort. | `[]` |
++| `protocolMode` | How local skill protocol reaches the reviewer: `attach`, `tools`, or `both`. | `both` |
++| `maxSkillToolRounds` | Hard cap on advisor-side skill-tool rounds; bounded to `0`–`3`. | `2` |
++| `systemPromptFile` | Live reviewer personality/preferences file, relative to `advisor.json` or absolute. | absent |
+ 
+ ```json
+ {
+   "modelKey": "anthropic/claude-opus-4-5",
+   "effort": "high",
++  "protocolMode": "both",
++  "maxSkillToolRounds": 2,
++  "systemPromptFile": "advisor-prompt.txt",
+   "disabledForModels": [
+     "anthropic/claude-opus-4-5",
+     { "model": "openai/gpt-5.2", "minEffort": "high" }
+@@ -93,7 +119,7 @@
+ ```
+ 
+ `/advisor` only rewrites `modelKey` and `effort`, so hand-edited keys —
+-`disabledForModels` and the `guidance` overrides — survive every save.
++`disabledForModels`, the `guidance` overrides, and the protocol/prompt settings — survive every save.
+ 
+ ## Reference
+ 

@@ -1,0 +1,379 @@
+--- upstream/extensions/compact-transcript.ts
++++ local/extensions/compact-transcript.ts
+@@ -28,11 +28,20 @@
+ 	highlightToolActions: boolean;
+ };
+ 
++type ToolRun = {
++	id: number;
++	hasCommentary: boolean;
++	firstToolId?: string;
++	// Tools of this run in transcript order, so the per-frame gap check does not scan every tool.
++	tools: ToolInfo[];
++};
++
+ type ToolInfo = {
+ 	id: string;
+ 	name: string;
+ 	args: any;
+ 	preview: string;
++	runId: number;
+ 	writeLines?: number;
+ 	hidden?: boolean;
+ 	running?: boolean;
+@@ -73,6 +82,10 @@
+ type RuntimeState = {
+ 	config: CompactTranscriptConfig;
+ 	toolsById: Map<string, ToolInfo>;
++	toolRuns: Map<number, ToolRun>;
++	hydratedToolRuns: Map<string, number>;
++	activeRunId?: number;
++	nextRunId: number;
+ 	currentBurst: ToolInfo[];
+ 	hiddenToolIds: Set<string>;
+ 	runningToolIds: Set<string>;
+@@ -170,6 +183,9 @@
+ 	globalWithState[STATE_KEY] ??= {
+ 		config: { ...DEFAULT_CONFIG },
+ 		toolsById: new Map(),
++		toolRuns: new Map(),
++		hydratedToolRuns: new Map(),
++		nextRunId: 0,
+ 		currentBurst: [],
+ 		hiddenToolIds: new Set(),
+ 		runningToolIds: new Set(),
+@@ -183,6 +199,11 @@
+ 	const runtimeState = globalWithState[STATE_KEY]!;
+ 	// /reload keeps the global object alive; initialize fields added by newer
+ 	// versions when an older extension instance created the state object.
++	runtimeState.toolRuns ??= new Map();
++	// Runs kept across /reload from an older version have no tool list.
++	for (const run of runtimeState.toolRuns.values()) run.tools ??= [];
++	runtimeState.hydratedToolRuns ??= new Map();
++	runtimeState.nextRunId ??= 0;
+ 	runtimeState.config = normalizeConfig(runtimeState.config);
+ 	runtimeState.thinkingHidden ??= true;
+ 	return runtimeState;
+@@ -372,6 +393,9 @@
+ 
+ function resetToolRun() {
+ 	state.toolsById = new Map();
++	state.toolRuns = new Map();
++	state.hydratedToolRuns = new Map();
++	state.activeRunId = undefined;
+ 	state.currentBurst = [];
+ 	state.hiddenToolIds = new Set();
+ 	state.runningToolIds = new Set();
+@@ -380,6 +404,83 @@
+ 	stopBlinkTimer();
+ }
+ 
++// Start a new live agent run without discarding components from earlier turns.
++// Those components remain in chat and may be invalidated by a resize, theme
++// change, or transcript refresh while the new run is active. Keeping their
++// run identity prevents an old row from becoming the first row of the new run.
++function resetLiveToolRun() {
++	state.activeRunId = undefined;
++	state.currentBurst = [];
++	state.runningToolIds = new Set();
++	state.currentThoughtHeading = undefined;
++	state.thoughtAnchorId = undefined;
++	stopBlinkTimer();
++}
++
++function createToolRun(hasCommentary = false): ToolRun {
++	const run: ToolRun = {
++		id: ++state.nextRunId,
++		hasCommentary,
++		tools: [],
++	};
++	state.toolRuns.set(run.id, run);
++	return run;
++}
++
++function startLiveToolRun() {
++	state.activeRunId = createToolRun().id;
++}
++
++function getToolRunForId(toolCallId: string): ToolRun {
++	const hydratedRunId = state.hydratedToolRuns.get(toolCallId);
++	if (hydratedRunId !== undefined) {
++		const hydratedRun = state.toolRuns.get(hydratedRunId);
++		if (hydratedRun) return hydratedRun;
++	}
++
++	if (state.activeRunId !== undefined) {
++		const activeRun = state.toolRuns.get(state.activeRunId);
++		if (activeRun) return activeRun;
++	}
++
++	const run = createToolRun();
++	state.activeRunId = run.id;
++	return run;
++}
++
++function prepareHydratedToolRuns(ctx: ExtensionContext) {
++	state.hydratedToolRuns = new Map();
++	let currentRun: ToolRun | undefined;
++
++	const processMessage = (message: any) => {
++		if (!message || typeof message !== "object") return;
++		if (message.role === "user") {
++			currentRun = undefined;
++			return;
++		}
++		if (message.role !== "assistant" || !Array.isArray(message.content)) return;
++
++		const toolCalls = message.content.filter((content: any) => content?.type === "toolCall" && typeof content.id === "string");
++		if (toolCalls.length === 0) return;
++		if (!currentRun) currentRun = createToolRun();
++		if (!currentRun.firstToolId) {
++			currentRun.firstToolId = toolCalls[0].id;
++			currentRun.hasCommentary = message.content.some(
++				(content: any) => content?.type === "text" && typeof content.text === "string" && content.text.trim().length > 0,
++			);
++		}
++		for (const toolCall of toolCalls) state.hydratedToolRuns.set(toolCall.id, currentRun.id);
++	};
++
++	for (const entry of ctx.sessionManager.getBranch()) {
++		if (entry.type === "message") {
++			processMessage(entry.message);
++		} else if (entry.type === "compaction" && Array.isArray((entry as any).retainedTail)) {
++			for (const message of (entry as any).retainedTail) processMessage(message);
++		}
++	}
++}
++
+ function captureTheme(ctx: ExtensionContext) {
+ 	state.currentTheme = ctx.ui.theme;
+ }
+@@ -493,6 +594,65 @@
+ 	return "";
+ }
+ 
++function hasRenderableAssistantCommentary(message: any, hideThinkingBlock: boolean): boolean {
++	if (!Array.isArray(message?.content)) return false;
++	return message.content.some(
++		(content: any) =>
++			(content?.type === "text" && typeof content.text === "string" && content.text.trim().length > 0) ||
++			(!hideThinkingBlock && content?.type === "thinking" && typeof content.thinking === "string" && content.thinking.trim().length > 0),
++	);
++}
++
++function invalidateToolRun(runId: number) {
++	for (const info of state.toolsById.values()) {
++		if (info.runId === runId) info.invalidate?.();
++	}
++}
++
++function updateToolRunFromAssistant(message: any, component: any, isStreaming: boolean) {
++	if (!Array.isArray(message?.content)) return;
++	const toolCalls = message.content.filter((content: any) => content?.type === "toolCall" && typeof content.id === "string");
++	if (toolCalls.length === 0) return;
++
++	let run: ToolRun | undefined;
++	const componentRunId = component.__compactTranscriptRunId;
++	if (typeof componentRunId === "number") run = state.toolRuns.get(componentRunId);
++
++	// Prefer the stable tool-call-to-run mapping when the component has not
++	// already supplied an authoritative run identity. This matters when an old
++	// assistant component is invalidated while a new live run is active.
++	if (!run) {
++		for (const toolCall of toolCalls) {
++			const hydratedRunId = state.hydratedToolRuns.get(toolCall.id);
++			if (hydratedRunId !== undefined) {
++				run = state.toolRuns.get(hydratedRunId);
++				if (run) break;
++			}
++		}
++	}
++
++	// Unmapped streaming content belongs to the current live run. Pi normally
++	// supplies isStreaming=true, but the component also gets updated by
++	// invalidation paths that do not pass that argument, so stable ID lookup
++	// above must be given priority before this fallback.
++	if (!run && state.activeRunId !== undefined && isStreaming) {
++		run = state.toolRuns.get(state.activeRunId);
++	}
++	if (!run && state.activeRunId === undefined) run = createToolRun();
++	if (!run) return;
++
++	component.__compactTranscriptRunId = run.id;
++	const firstToolId = toolCalls[0].id;
++	const isFirstToolMessage = !run.firstToolId || run.firstToolId === firstToolId;
++	if (!run.firstToolId) run.firstToolId = firstToolId;
++	if (!isFirstToolMessage) return;
++
++	const hasCommentary = hasRenderableAssistantCommentary(message, !!component.hideThinkingBlock);
++	if (run.hasCommentary === hasCommentary) return;
++	run.hasCommentary = hasCommentary;
++	invalidateToolRun(run.id);
++}
++
+ function invalidateToolById(id: string | undefined) {
+ 	if (!id) return;
+ 	state.toolsById.get(id)?.invalidate?.();
+@@ -556,9 +716,15 @@
+ function upsertToolInfo(id: string, name: string, args: any, invalidate?: () => void): ToolInfo {
+ 	let info = state.toolsById.get(id);
+ 	if (!info) {
+-		info = { id, name, args, preview: previewFor(name, args) };
++		const run = getToolRunForId(id);
++		info = { id, name, args, preview: previewFor(name, args), runId: run.id };
++		run.firstToolId ??= id;
++		run.tools.push(info);
+ 		state.toolsById.set(id, info);
+ 	}
++	// Keep the mapping for live IDs too. A later run can invalidate an older
++	// component, and the ID must still resolve to its original run.
++	state.hydratedToolRuns.set(id, info.runId);
+ 	info.name = name;
+ 	info.args = args;
+ 	info.preview = previewFor(name, args);
+@@ -590,9 +756,13 @@
+ 		return;
+ 	}
+ 
+-	// Bursts only group repeats of the same tool; a different tool starts a
+-	// fresh row (and leaves the previous row visible with its count).
+-	if (state.currentBurst.length && state.currentBurst[state.currentBurst.length - 1].name !== info.name) {
++	// Bursts only group repeats of the same tool in the same user/agent run;
++	// a different tool or run starts a fresh row.
++	if (
++		state.currentBurst.length &&
++		(state.currentBurst[state.currentBurst.length - 1].name !== info.name ||
++			state.currentBurst[state.currentBurst.length - 1].runId !== info.runId)
++	) {
+ 		state.currentBurst = [];
+ 	}
+ 
+@@ -739,6 +909,16 @@
+ 	};
+ }
+ 
++// Compact self-rendering bypasses ToolExecutionComponent's constructor spacer.
++// Restore one leading gap for the first visible tool in a tool-bearing user run,
++// unless the preceding assistant commentary already supplies that gap.
++function needsLeadingToolGap(info: ToolInfo | undefined): boolean {
++	if (!info || info.hidden) return false;
++	const run = state.toolRuns.get(info.runId);
++	if (!run || run.hasCommentary) return false;
++	return run.tools.find((tool) => !tool.hidden)?.id === info.id;
++}
++
+ function patchToolExecutionComponent() {
+ 	const proto = ToolExecutionComponent.prototype as any;
+ 	if (typeof proto.updateDisplay !== "function" || typeof proto.render !== "function") return;
+@@ -771,6 +951,7 @@
+ 			hydrateTool(this.toolCallId, this.toolName, this.args, this.result?.isError ?? false);
+ 		}
+ 		const info = upsertToolInfo(this.toolCallId, this.toolName, this.args, invalidate);
++		this.__compactTranscriptRunId = info.runId;
+ 		applyResult(info, this.result, this.result?.isError ?? false, this.isPartial);
+ 
+ 		if (!isEnabled() || this.expanded) {
+@@ -821,19 +1002,31 @@
+ 
+ 	proto.render = function patchedRender(width: number) {
+ 		if (this.hideComponent || this.__compactTranscriptHidden) return [];
+-		if (this.__compactTranscriptForceSelf) return this.selfRenderContainer.render(width);
++		if (this.__compactTranscriptForceSelf) {
++			const lines = this.selfRenderContainer.render(width);
++			const info = state.toolsById.get(this.toolCallId);
++			this.__compactTranscriptGap = needsLeadingToolGap(info);
++			if (!this.__compactTranscriptGap) return lines;
++			// pi-tui reuses rows by array identity, so return the same array until the source changes.
++			if (this.__compactTranscriptGapSource !== lines) {
++				this.__compactTranscriptGapSource = lines;
++				this.__compactTranscriptGapLines = ["", ...lines];
++			}
++			return this.__compactTranscriptGapLines;
++		}
+ 		return originalRender.call(this, width);
+ 	};
+ 
+ 	// pi 1.3+ routes mouse events to components; older versions have no handleMouse.
+-	// The compact row is drawn at y = 0 without pi's native layout, so native
++	// The compact row is drawn at y = 0 (y = 1 under a leading gap) without pi's native layout, so native
+ 	// routing would miss it. Map a left click on it to pi's per-tool toggle.
+ 	if (typeof originalHandleMouse === "function") {
+ 		proto.handleMouse = function patchedHandleMouse(event: any) {
+ 			if (this.hideComponent || this.__compactTranscriptHidden) return undefined;
+ 			if (!this.__compactTranscriptForceSelf) return originalHandleMouse.call(this, event);
+ 			// Only the tool row toggles; the thought ticker below it does not.
+-			if (event?.y !== 0 || event.type !== "click" || event.button !== "left" || !this.result) return undefined;
++			const toolRow = this.__compactTranscriptGap ? 1 : 0;
++			if (event?.y !== toolRow || event.type !== "click" || event.button !== "left" || !this.result) return undefined;
+ 			this.setExpanded(!this.expanded);
+ 			return { handled: true };
+ 		};
+@@ -880,7 +1073,7 @@
+ 
+ 	render(width: number): string[] {
+ 		if (width <= COMMENTARY_RAIL_WIDTH) return this.content.render(width);
+-		const rail = state.currentTheme?.fg("accent", "│ ") ?? "│ ";
++		const rail = state.currentTheme?.fg("success", "│ ") ?? "│ ";
+ 		const source = this.content.render(width - COMMENTARY_RAIL_WIDTH);
+ 		if (width !== this.cachedWidth || rail !== this.cachedRail || source !== this.cachedSource) {
+ 			this.cachedWidth = width;
+@@ -921,6 +1114,7 @@
+ 	proto.updateContent = function patchedUpdateContent(this: any, message: any, isStreaming = this.isStreaming) {
+ 		state.assistantComponents.add(this);
+ 		state.thinkingHidden = !!this.hideThinkingBlock;
++		updateToolRunFromAssistant(message, this, isStreaming);
+ 		if (!state.thinkingHidden) clearCurrentThought();
+ 		if (!isEnabled() || !Array.isArray(message?.content)) {
+ 			return originalUpdateContent.call(this, message, isStreaming);
+@@ -1230,6 +1424,7 @@
+ 		// session; stale burst counts otherwise corrupt the rebuilt transcript
+ 		// after resume or /reload.
+ 		resetToolRun();
++		prepareHydratedToolRuns(ctx);
+ 		state.runStats = newRunStats();
+ 		state.toolComponents = new Set();
+ 		state.assistantComponents = new Set();
+@@ -1251,7 +1446,8 @@
+ 	pi.on("agent_start", (_event, ctx) => {
+ 		state.agentActive = true;
+ 		captureTheme(ctx);
+-		resetToolRun();
++		resetLiveToolRun();
++		startLiveToolRun();
+ 		state.runStats = newRunStats();
+ 	});
+ 
+@@ -1284,17 +1480,23 @@
+ 		}
+ 	});
+ 
++	// Calls one tool makes through another (an MCP proxy, codemode) carry
++	// parentToolCallId and get no row in Pi. Tracking them would split bursts of
++	// the visible tool and point the thought ticker at a row that does not exist.
+ 	pi.on("tool_execution_start", (event, ctx) => {
++		if (event.parentToolCallId) return;
+ 		captureTheme(ctx);
+ 		beginTool(event.toolCallId, event.toolName, event.args);
+ 	});
+ 
+ 	pi.on("tool_execution_update", (event, ctx) => {
++		if (event.parentToolCallId) return;
+ 		captureTheme(ctx);
+ 		updateToolResult(event.toolCallId, event.partialResult, false, true);
+ 	});
+ 
+ 	pi.on("tool_execution_end", (event, ctx) => {
++		if (event.parentToolCallId) return;
+ 		captureTheme(ctx);
+ 		updateToolResult(event.toolCallId, event.result, event.isError, false);
+ 	});
+--- upstream/package.json
++++ local/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "pi-compact-transcript",
+-  "version": "0.12.0",
++  "version": "0.12.0-local.1",
+   "description": "A compact transcript extension for pi: collapsed thinking summaries and one-line tool previews.",
+   "type": "module",
+   "license": "MIT",

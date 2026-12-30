@@ -50,6 +50,23 @@ test("replays the latest valid todo snapshot from a branch", () => {
   assert.equal(hasOpenTodoWork(extractLatestTodoSnapshot(branch)), false);
 });
 
+test("state entries from rpiv-todo 2.16 win over tool results", () => {
+  const stateEntry = (tasks) => ({ type: "custom", customType: "rpiv-todo-state", data: details("update", tasks) });
+  const toolResult = (tasks) => ({ type: "message", message: { role: "toolResult", toolName: "todo", details: details("create", tasks) } });
+  // A todo call made inside codemode leaves only a state entry.
+  assert.deepEqual(extractLatestTodoSnapshot([toolResult(openSnapshot), stateEntry(completedSnapshot)]).tasks, completedSnapshot);
+  assert.deepEqual(extractLatestTodoSnapshot([stateEntry(completedSnapshot), toolResult(openSnapshot)]).tasks, completedSnapshot);
+  // Unrelated or malformed custom entries are ignored.
+  assert.deepEqual(
+    extractLatestTodoSnapshot([
+      stateEntry(completedSnapshot),
+      { type: "custom", customType: "rpiv-todo-state", data: { tasks: "bad" } },
+      { type: "custom", customType: "other", data: details("create", openSnapshot) },
+    ]).tasks,
+    completedSnapshot,
+  );
+});
+
 test("recognizes blocked open work but not completed dependencies", () => {
   const blocked = {
     tasks: [task(1, "pending", { blockedBy: [2] })],

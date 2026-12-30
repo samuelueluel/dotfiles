@@ -3,8 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AssistantMessage, Message, Model, TextContent, Usage } from "@earendil-works/pi-ai";
 import { serializeConversation, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { stripInflightAdvisorCall } from "./context.js";
-import { boundSkillReadResults } from "./protocol.js";
+import { stripInflightAdvisorCall } from "./context.ts";
+import { boundSkillReadResults } from "./protocol.ts";
 
 const SUMMARY_MESSAGE_THRESHOLD = 12;
 const SUMMARY_CHAR_THRESHOLD = 16_000;

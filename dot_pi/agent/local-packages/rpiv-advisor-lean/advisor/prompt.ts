@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolveAdvisorSystemPromptFile } from "./config.js";
+import { resolveAdvisorSystemPromptFile } from "./config.ts";
 
 const MAX_CUSTOM_PROMPT_CHARS = 6_000;
 

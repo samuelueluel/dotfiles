@@ -55,6 +55,7 @@ test("injects after a tool-result tail and consumes the due reminder once", asyn
     result: todoCreateResult,
   });
   await harness.emit("tool_execution_end", { toolName: "read", isError: false, result: {} });
+  await harness.emit("tool_execution_end", { toolName: "mcp__x__y", parentToolCallId: "call-1", isError: false, result: {} });
   await harness.emit("tool_execution_end", { toolName: "bash", isError: false, result: {} });
 
   const contextHandler = harness.handlers.get("context")[0];

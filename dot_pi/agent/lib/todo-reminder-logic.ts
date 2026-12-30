@@ -69,12 +69,27 @@ export function parseTodoSnapshot(details: unknown): TodoSnapshot | undefined {
 	return { tasks, nextId: record.nextId as number };
 }
 
-/** Recover the latest valid todo snapshot from the active session branch. */
+/** Custom session entry rpiv-todo 2.16+ writes for every state change (its STATE_ENTRY_TYPE). */
+const TODO_STATE_ENTRY_TYPE = "rpiv-todo-state";
+
+/**
+ * Recover the latest valid todo snapshot from the active session branch.
+ * Mirrors rpiv-todo's own replay: once the branch has a state entry, state
+ * entries win, because todo calls made inside codemode never become toolResult
+ * messages. Older sessions have only the toolResult snapshots.
+ */
 export function extractLatestTodoSnapshot(branch: Iterable<unknown>): TodoSnapshot | undefined {
+	let fromEntries: TodoSnapshot | undefined;
 	let latest: TodoSnapshot | undefined;
 
 	for (const entry of branch) {
 		const entryRecord = asRecord(entry);
+		if (entryRecord?.type === "custom") {
+			if (entryRecord.customType === TODO_STATE_ENTRY_TYPE) {
+				fromEntries = parseTodoSnapshot(entryRecord.data) ?? fromEntries;
+			}
+			continue;
+		}
 		const message = asRecord(entryRecord?.message);
 		if (message?.role !== "toolResult" || message.toolName !== "todo") continue;
 
@@ -82,7 +97,7 @@ export function extractLatestTodoSnapshot(branch: Iterable<unknown>): TodoSnapsh
 		if (snapshot) latest = snapshot;
 	}
 
-	return latest;
+	return fromEntries ?? latest;
 }
 
 export function hasOpenTodoWork(snapshot: TodoSnapshot | undefined): boolean {

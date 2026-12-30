@@ -53,7 +53,8 @@ export default function todoRemindersExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (event.isError !== true) tracker.observeSuccessfulAction();
+		// A nested call (MCP proxy, codemode) is part of its parent call, which is counted itself.
+		if (event.isError !== true && !event.parentToolCallId) tracker.observeSuccessfulAction();
 	});
 
 	// This is deliberately a bounded, non-continuing completion check. It is

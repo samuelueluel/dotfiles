@@ -1,7 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 import { convertToLlm } from "@earendil-works/pi-coding-agent";
-import type { AdvisorCheckpointState } from "./lean-scribe.js";
-import { ADVISOR_TOOL_NAME } from "./messages.js";
+import type { AdvisorCheckpointState } from "./lean-scribe.ts";
+import { ADVISOR_TOOL_NAME } from "./messages.ts";
 
 interface EntryLike {
 	type: string;

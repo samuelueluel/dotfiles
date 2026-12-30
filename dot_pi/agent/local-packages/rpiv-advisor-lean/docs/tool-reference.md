@@ -24,8 +24,8 @@ verbatim into exactly one follow-up consultation before it expires.
 
 Each call assembles the request in this order:
 
-1. **Tool inventory prefix** — one synthetic message listing every registered
-   executor tool. The cache signature includes tool descriptions and schemas, so
+1. **Tool inventory prefix** — one synthetic message with the executor's active
+   tools in full and one line for each registered tool that is not loaded. The cache signature includes tool descriptions and schemas, so
    a `/reload` that changes parameters cannot leave stale inventory.
 2. **Branch-local checkpoint** — the latest valid advisor checkpoint found in
    tool-result details on the active branch. Its boundary is a session entry ID,

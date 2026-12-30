@@ -129,6 +129,8 @@ export default function workingStateRemindersExtension(pi: ExtensionAPI): void {
 	// the todo list is not the state file, so they are skipped here.
 	pi.on("tool_execution_end", (event: any) => {
 		if (event?.isError === true) return;
+		// A nested call (MCP proxy, codemode) is part of its parent call, which is counted itself.
+		if (event?.parentToolCallId) return;
 		if (event?.toolName === "todo" || event?.toolName === "working_state_path") return;
 		tracker.observeSuccessfulAction();
 	});

@@ -51,7 +51,7 @@
     "local-packages/pi-permission-system",
     "local-packages/pi-subagents",
     "local-packages/pi-agent-beautify",
-    "npm:@juicesharp/rpiv-todo@2.8.0",
+    "npm:@juicesharp/rpiv-todo@2.16.0",
     {
       "source": "npm:@kennyfrc/pi-system-reminders@0.2.0",
       "extensions": []

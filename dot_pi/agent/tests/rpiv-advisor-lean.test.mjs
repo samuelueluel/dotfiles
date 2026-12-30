@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execSync } from "node:child_process";
 
-import { createJiti, piModulesRoot as piModules } from "./helpers/pi-test-runtime.mjs";
+import { createJiti, piModulesRoot as piModules, piPackageRoot } from "./helpers/pi-test-runtime.mjs";
 const jiti = createJiti(`${process.env.HOME}/.pi/agent/npm`, {
 	alias: {
 		"@earendil-works/pi-coding-agent": `${piModules}/@earendil-works/pi-coding-agent/dist/index.js`,
-		"@earendil-works/pi-ai": `${piModules}/@earendil-works/pi-ai/dist/index.js`,
+		"@earendil-works/pi-ai": `${piPackageRoot}/node_modules/@earendil-works/pi-ai/dist/index.js`,
 	},
 });
 const packageRoot = `${process.env.HOME}/.pi/agent/local-packages/rpiv-advisor-lean`;
@@ -335,6 +335,16 @@ test("tool inventory cache invalidates when a same-name schema changes", () => {
 	assert.match(second.content[0].text, /question/);
 });
 
+test("tools that are not active are listed by name without their schema", () => {
+	const tool = (name, description) => ({ name, description, parameters: { type: "object", properties: { secretField: {} } } });
+	const text = getInventoryMessage([tool("read", "Read a file"), tool("mcp__x__y", `Line one\nline two ${"z".repeat(500)}`)], ["read"]).content[0].text;
+	assert.match(text, /### read\nRead a file\n\nParameters: /);
+	assert.equal(text.match(/secretField/g).length, 1);
+	const line = text.split("\n").find((row) => row.startsWith("- mcp__x__y: "));
+	assert.match(line, /^- mcp__x__y: Line one line two z+…$/);
+	assert.ok(line.length < 200);
+});
+
 test("inventory and briefing are normalized to one provider user message", () => {
 	const inventory = user("INVENTORY", 1);
 	const briefing = user("BRIEFING", 2);
@@ -473,7 +483,9 @@ function executeContext(responses, { auth = async () => ({ ok: true }), entries 
 	}
 	let index = 0;
 	const runtime = {
-		completeSimple: async () => {
+		calls: [],
+		completeSimple: async (...args) => {
+			runtime.calls.push(args);
 			const next = responses[index++];
 			if (next instanceof Error) throw next;
 			return next;
@@ -494,6 +506,32 @@ function executeContext(responses, { auth = async () => ({ ok: true }), entries 
 		pi: { getAllTools: () => [] },
 	};
 }
+
+test("advisor calls carry their own session id and retry transient provider errors under Pi's settings", async () => {
+	const { ctx, pi } = executeContext([
+		{ content: [], stopReason: "error", errorMessage: "503 overloaded_error: Overloaded", usage: usage(0) },
+		{ content: [{ type: "text", text: "advice" }], stopReason: "stop", usage: usage(10, 1) },
+	]);
+	const { runtime } = ctx.modelRegistry;
+	const settings = { retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } };
+	const result = await executeAdvisor(ctx, { ...pi, getSettings: () => settings }, {}, undefined, undefined);
+	assert.equal(result.content[0].text, "advice");
+	assert.equal(runtime.calls.length, 2);
+	for (const [, , options] of runtime.calls) {
+		assert.equal(options.sessionId, `advisor-${ctx.sessionManager.getSessionId()}`);
+		assert.equal(options.reasoning, "high");
+	}
+});
+
+test("advisor returns a transient error when Pi's retries are disabled", async () => {
+	const { ctx, pi } = executeContext([
+		{ content: [], stopReason: "error", errorMessage: "503 overloaded_error: Overloaded", usage: usage(0) },
+	]);
+	const settings = { retry: { enabled: false } };
+	const result = await executeAdvisor(ctx, { ...pi, getSettings: () => settings }, {}, undefined, undefined);
+	assert.equal(result.details.stopReason, "error");
+	assert.equal(ctx.modelRegistry.runtime.calls.length, 1);
+});
 
 test("advisor retry aggregates usage from empty then successful attempts", async () => {
 	const { ctx, pi } = executeContext([

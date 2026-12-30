@@ -3,6 +3,7 @@ import {
 	AssistantMessageComponent,
 	CONFIG_DIR_NAME,
 	getAgentDir,
+	getMarkdownTheme,
 	ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
@@ -16,23 +17,23 @@ const STATUS_KEY = "compact-transcript";
 const CONFIG_ENTRY_TYPE = "compact-transcript-config";
 const SUMMARY_ENTRY_TYPE = "compact-transcript-summary";
 
-const MIN_PREVIEW_WIDTH = 20;
-const MAX_PREVIEW_WIDTH = 104;
-// Leave room for pi's row gutter/padding so compact lines never wrap.
-const PREVIEW_MARGIN = 6;
 const BLINK_INTERVAL_MS = 400;
-// Status marker is two cells wide ("◆ ").
-const MARKER_WIDTH = 2;
 const COMMENTARY_RAIL_WIDTH = 2;
+
+type SummaryStyle = "plain" | "quote" | "off";
 
 type CompactTranscriptConfig = {
 	enabled: boolean;
+	summaryStyle: SummaryStyle;
+	highlightToolActions: boolean;
 };
 
 type ToolRun = {
 	id: number;
 	hasCommentary: boolean;
 	firstToolId?: string;
+	// Tools of this run in transcript order, so the per-frame gap check does not scan every tool.
+	tools: ToolInfo[];
 };
 
 type ToolInfo = {
@@ -103,6 +104,8 @@ type RuntimeState = {
 
 const DEFAULT_CONFIG: CompactTranscriptConfig = {
 	enabled: true,
+	summaryStyle: "plain",
+	highlightToolActions: false,
 };
 
 const STATE_KEY = Symbol.for("pi-compact-transcript.state");
@@ -136,21 +139,21 @@ function normalizeConfig(input: unknown, fallback = DEFAULT_CONFIG): CompactTran
 		// Pre-0.5 config persisted a mode string instead of an enabled flag.
 		enabled = source.mode !== "disabled" && source.mode !== "off";
 	}
-	return { enabled };
+	const summaryStyle =
+		source.summaryStyle === "plain" || source.summaryStyle === "quote" || source.summaryStyle === "off"
+			? source.summaryStyle
+			: fallback.summaryStyle;
+	const highlightToolActions = typeof source.highlightToolActions === "boolean"
+		? source.highlightToolActions
+		: fallback.highlightToolActions;
+	return { enabled, summaryStyle, highlightToolActions };
 }
 
-function readConfigFile(path: string): CompactTranscriptConfig | undefined {
+function readConfigFile(path: string, fallback: CompactTranscriptConfig): CompactTranscriptConfig | undefined {
 	try {
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-
-		const source = parsed as Record<string, unknown>;
-		if (typeof source.enabled === "boolean") return { enabled: source.enabled };
-		if (typeof source.mode === "string") {
-			// Accept the old mode spelling in extension config files too.
-			return { enabled: source.mode !== "disabled" && source.mode !== "off" };
-		}
-		return undefined;
+		return normalizeConfig(parsed, fallback);
 	} catch {
 		// Missing, unreadable, or malformed config files use the next fallback.
 		return undefined;
@@ -159,13 +162,16 @@ function readConfigFile(path: string): CompactTranscriptConfig | undefined {
 
 function loadConfigFromFiles(ctx: ExtensionContext): CompactTranscriptConfig {
 	let nextConfig = { ...DEFAULT_CONFIG };
-	const userConfig = readConfigFile(join(getAgentDir(), "compact-transcript.json"));
+	const userConfig = readConfigFile(join(getAgentDir(), "compact-transcript.json"), nextConfig);
 	if (userConfig) nextConfig = userConfig;
 
 	// Project-local configuration is only meaningful after Pi has trusted the
 	// project. Never inspect this path for an untrusted project.
 	if (ctx.isProjectTrusted()) {
-		const projectConfig = readConfigFile(join(ctx.cwd, CONFIG_DIR_NAME, "compact-transcript.json"));
+		const projectConfig = readConfigFile(
+			join(ctx.cwd, CONFIG_DIR_NAME, "compact-transcript.json"),
+			nextConfig,
+		);
 		if (projectConfig) nextConfig = projectConfig;
 	}
 
@@ -194,8 +200,11 @@ function getState(): RuntimeState {
 	// /reload keeps the global object alive; initialize fields added by newer
 	// versions when an older extension instance created the state object.
 	runtimeState.toolRuns ??= new Map();
+	// Runs kept across /reload from an older version have no tool list.
+	for (const run of runtimeState.toolRuns.values()) run.tools ??= [];
 	runtimeState.hydratedToolRuns ??= new Map();
 	runtimeState.nextRunId ??= 0;
+	runtimeState.config = normalizeConfig(runtimeState.config);
 	runtimeState.thinkingHidden ??= true;
 	return runtimeState;
 }
@@ -220,16 +229,6 @@ function oneLine(value: unknown): string {
 	return String(value ?? "")
 		.replace(/\s+/g, " ")
 		.trim();
-}
-
-function previewWidth(base = process.stdout.columns || 100): number {
-	return Math.max(MIN_PREVIEW_WIDTH, Math.min(MAX_PREVIEW_WIDTH, base - PREVIEW_MARGIN));
-}
-
-function limitPlain(text: string, max = previewWidth()): string {
-	const clean = oneLine(text);
-	if (clean.length <= max) return clean;
-	return `${clean.slice(0, Math.max(0, max - 1))}…`;
 }
 
 function quote(s: string): string {
@@ -422,6 +421,7 @@ function createToolRun(hasCommentary = false): ToolRun {
 	const run: ToolRun = {
 		id: ++state.nextRunId,
 		hasCommentary,
+		tools: [],
 	};
 	state.toolRuns.set(run.id, run);
 	return run;
@@ -491,16 +491,34 @@ function setToolHidden(info: ToolInfo, hidden: boolean) {
 	else state.hiddenToolIds.delete(info.id);
 }
 
+// A failed call ends its burst. The call before it becomes the burst's visible
+// row again, with the count and duration it had before the failure joined.
+function splitBurstAtFailure(info: ToolInfo) {
+	const index = state.currentBurst.indexOf(info);
+	if (index < 0) return;
+	const previous = state.currentBurst[index - 1];
+	state.currentBurst = [];
+	if (previous) {
+		setToolHidden(previous, false);
+		previous.invalidate?.();
+	}
+}
+
 function applyResult(info: ToolInfo, result: any, isError: boolean, isPartial: boolean) {
 	const diffStats = isEditTool(info.name) ? diffStatsFromResult(result) : undefined;
 	if (diffStats) info.diffStats = diffStats;
 	else if (isError) info.diffStats = undefined;
 	const suffix = resultPreview(result, isPartial);
 	if (suffix) info.result = suffix;
+	// A final result without text replaces the "running" placeholder.
+	else if (!isPartial) info.result = undefined;
 	if (isError) {
 		info.isError = true;
 		// A failed tool always gets its own visible row, even if a burst had
 		// hidden it; render it as itself rather than as a burst summary.
+		// Rebuilt history only learns about the failure here, so split the
+		// burst here too rather than only on the live tool_execution_end.
+		splitBurstAtFailure(info);
 		info.burstCount = 1;
 		setToolHidden(info, false);
 	}
@@ -692,8 +710,7 @@ function currentThoughtLine(toolCallId: string, theme: Theme): string {
 	const renderAnchorId = latestVisibleTool()?.id ?? state.thoughtAnchorId;
 	if (!thoughtTickerEnabled() || renderAnchorId !== toolCallId || !state.currentThoughtHeading) return "";
 	const prefix = "  ↳ ";
-	const budget = previewWidth((process.stdout.columns || 100) - prefix.length);
-	return theme.fg("dim", prefix) + theme.fg("thinkingText", limitPlain(state.currentThoughtHeading, budget));
+	return theme.fg("dim", prefix) + theme.fg("thinkingText", state.currentThoughtHeading);
 }
 
 function upsertToolInfo(id: string, name: string, args: any, invalidate?: () => void): ToolInfo {
@@ -702,6 +719,7 @@ function upsertToolInfo(id: string, name: string, args: any, invalidate?: () => 
 		const run = getToolRunForId(id);
 		info = { id, name, args, preview: previewFor(name, args), runId: run.id };
 		run.firstToolId ??= id;
+		run.tools.push(info);
 		state.toolsById.set(id, info);
 	}
 	// Keep the mapping for live IDs too. A later run can invalidate an older
@@ -844,23 +862,51 @@ function compactToolLine(
 	});
 	const color = info.isError ? "muted" : "dim";
 	const prefix = isBurst ? `${info.burstCount}× ` : "";
-	const budget = previewWidth((process.stdout.columns || 100) - prefix.length - MARKER_WIDTH);
-	const plainLine = prefix + limitPlain(details, budget);
+	const plainLine = prefix + oneLine(details);
+	const action = info.name === "bash" ? /^\$\s+\S+/.exec(info.preview)?.[0] ?? "$" : info.name;
+	const actionStart = prefix.length;
+	const actionEnd = Math.min(actionStart + action.length, plainLine.length);
 	const statsMarker = stats ? `{${stats}}` : "";
 	const statsIndex = statsMarker ? plainLine.lastIndexOf(statsMarker) : -1;
-	if (statsIndex >= 0) {
-		return (
-			marker +
-			theme.fg(color, plainLine.slice(0, statsIndex)) +
-			colorDiffStats(theme, stats) +
-			theme.fg(color, plainLine.slice(statsIndex + statsMarker.length))
-		);
+	if (!state.config.highlightToolActions) {
+		if (statsIndex >= 0) {
+			return (
+				marker +
+				theme.fg(color, plainLine.slice(0, statsIndex)) +
+				colorDiffStats(theme, stats) +
+				theme.fg(color, plainLine.slice(statsIndex + statsMarker.length))
+			);
+		}
+		return marker + theme.fg(color, plainLine);
 	}
-	return marker + theme.fg(color, plainLine);
+	const beforeStatsEnd = statsIndex >= 0 ? statsIndex : plainLine.length;
+	return (
+		marker +
+		theme.fg(color, plainLine.slice(0, actionStart)) +
+		theme.fg("toolTitle", theme.bold(plainLine.slice(actionStart, actionEnd))) +
+		theme.fg(color, plainLine.slice(actionEnd, beforeStatsEnd)) +
+		(statsIndex >= 0 ? colorDiffStats(theme, stats) : "") +
+		theme.fg(color, statsIndex >= 0 ? plainLine.slice(statsIndex + statsMarker.length) : "")
+	);
 }
 
-function firstVisibleToolInRun(runId: number): ToolInfo | undefined {
-	return Array.from(state.toolsById.values()).find((info) => info.runId === runId && !info.hidden);
+// A one-line component that truncates once per width. Every transcript row is
+// rendered on every frame, so re-truncating ANSI-styled text each time adds up.
+function cachedLine(text: string, ellipsis: string): Component {
+	let cachedWidth = -1;
+	let cached: string[] = [];
+	return {
+		render(width: number) {
+			if (width !== cachedWidth) {
+				cachedWidth = width;
+				cached = [truncateToWidth(text, Math.max(0, width), ellipsis)];
+			}
+			return cached;
+		},
+		invalidate() {
+			cachedWidth = -1;
+		},
+	};
 }
 
 // Compact self-rendering bypasses ToolExecutionComponent's constructor spacer.
@@ -870,17 +916,22 @@ function needsLeadingToolGap(info: ToolInfo | undefined): boolean {
 	if (!info || info.hidden) return false;
 	const run = state.toolRuns.get(info.runId);
 	if (!run || run.hasCommentary) return false;
-	return firstVisibleToolInRun(run.id)?.id === info.id;
+	return run.tools.find((tool) => !tool.hidden)?.id === info.id;
 }
 
 function patchToolExecutionComponent() {
 	const proto = ToolExecutionComponent.prototype as any;
 	if (typeof proto.updateDisplay !== "function" || typeof proto.render !== "function") return;
 	const existing = proto[TOOL_PATCH_KEY] as
-		| { originalUpdateDisplay: (...args: any[]) => any; originalRender: (...args: any[]) => any }
+		| {
+				originalUpdateDisplay: (...args: any[]) => any;
+				originalRender: (...args: any[]) => any;
+				originalHandleMouse?: (...args: any[]) => any;
+		  }
 		| undefined;
 	const originalUpdateDisplay = existing?.originalUpdateDisplay ?? proto.updateDisplay;
 	const originalRender = existing?.originalRender ?? proto.render;
+	const originalHandleMouse = existing?.originalHandleMouse ?? proto.handleMouse;
 
 	proto.updateDisplay = function patchedUpdateDisplay() {
 		if (!this.toolCallId || !this.toolName || !this.selfRenderContainer || typeof this.selfRenderContainer.clear !== "function") {
@@ -916,6 +967,7 @@ function patchToolExecutionComponent() {
 		for (const image of this.imageComponents ?? []) this.removeChild?.(image);
 		for (const spacer of this.imageSpacers ?? []) this.removeChild?.(spacer);
 		this.imageComponents = [];
+		this.imageSources = [];
 		this.imageSpacers = [];
 
 		const theme = state.currentTheme;
@@ -941,12 +993,11 @@ function patchToolExecutionComponent() {
 			return;
 		}
 
-		this.selfRenderContainer.addChild({
-			render: (width: number) => [truncateToWidth(line, Math.max(0, width), theme.fg("dim", "…"))],
-			invalidate() {},
-		});
+		this.selfRenderContainer.addChild(cachedLine(line, theme.fg("dim", "…")));
 		const thoughtLine = currentThoughtLine(this.toolCallId, theme);
-		if (thoughtLine) this.selfRenderContainer.addChild(new Text(thoughtLine, 0, 0));
+		if (thoughtLine) {
+			this.selfRenderContainer.addChild(cachedLine(thoughtLine, theme.fg("dim", "…")));
+		}
 	};
 
 	proto.render = function patchedRender(width: number) {
@@ -954,12 +1005,34 @@ function patchToolExecutionComponent() {
 		if (this.__compactTranscriptForceSelf) {
 			const lines = this.selfRenderContainer.render(width);
 			const info = state.toolsById.get(this.toolCallId);
-			return needsLeadingToolGap(info) ? ["", ...lines] : lines;
+			this.__compactTranscriptGap = needsLeadingToolGap(info);
+			if (!this.__compactTranscriptGap) return lines;
+			// pi-tui reuses rows by array identity, so return the same array until the source changes.
+			if (this.__compactTranscriptGapSource !== lines) {
+				this.__compactTranscriptGapSource = lines;
+				this.__compactTranscriptGapLines = ["", ...lines];
+			}
+			return this.__compactTranscriptGapLines;
 		}
 		return originalRender.call(this, width);
 	};
 
-	proto[TOOL_PATCH_KEY] = { originalUpdateDisplay, originalRender };
+	// pi 1.3+ routes mouse events to components; older versions have no handleMouse.
+	// The compact row is drawn at y = 0 (y = 1 under a leading gap) without pi's native layout, so native
+	// routing would miss it. Map a left click on it to pi's per-tool toggle.
+	if (typeof originalHandleMouse === "function") {
+		proto.handleMouse = function patchedHandleMouse(event: any) {
+			if (this.hideComponent || this.__compactTranscriptHidden) return undefined;
+			if (!this.__compactTranscriptForceSelf) return originalHandleMouse.call(this, event);
+			// Only the tool row toggles; the thought ticker below it does not.
+			const toolRow = this.__compactTranscriptGap ? 1 : 0;
+			if (event?.y !== toolRow || event.type !== "click" || event.button !== "left" || !this.result) return undefined;
+			this.setExpanded(!this.expanded);
+			return { handled: true };
+		};
+	}
+
+	proto[TOOL_PATCH_KEY] = { originalUpdateDisplay, originalRender, originalHandleMouse };
 }
 
 /** Re-apply pi's markdown transformers (mirrors createMarkdownTransform in pi core).
@@ -991,13 +1064,29 @@ class CommentaryRail implements Component {
 		this.content = content;
 	}
 
+	// Reuse the railed lines while the width, rail and the content's (cached)
+	// line array are unchanged.
+	private cachedWidth = -1;
+	private cachedRail = "";
+	private cachedSource?: string[];
+	private cachedLines: string[] = [];
+
 	render(width: number): string[] {
 		if (width <= COMMENTARY_RAIL_WIDTH) return this.content.render(width);
 		const rail = state.currentTheme?.fg("success", "│ ") ?? "│ ";
-		return this.content.render(width - COMMENTARY_RAIL_WIDTH).map((line) => rail + line);
+		const source = this.content.render(width - COMMENTARY_RAIL_WIDTH);
+		if (width !== this.cachedWidth || rail !== this.cachedRail || source !== this.cachedSource) {
+			this.cachedWidth = width;
+			this.cachedRail = rail;
+			this.cachedSource = source;
+			this.cachedLines = source.map((line) => rail + line);
+		}
+		return this.cachedLines;
 	}
 
 	invalidate(): void {
+		this.cachedWidth = -1;
+		this.cachedSource = undefined;
 		this.content.invalidate();
 	}
 }
@@ -1032,6 +1121,8 @@ function patchAssistantMessageComponent() {
 		}
 		if (!this.hideThinkingBlock) {
 			const result = originalUpdateContent.call(this, message, isStreaming);
+			// Assistant text ends a tool burst, as in the hidden-thinking path below.
+			if (message.content.some((c: any) => c.type === "text" && c.text?.trim())) state.currentBurst = [];
 			frameCommentary(this, message);
 			return result;
 		}
@@ -1265,7 +1356,9 @@ function checkAndNotifyRecommendedSettings(ctx: ExtensionContext) {
 
 function setEnabled(enabled: boolean, pi: ExtensionAPI, ctx: ExtensionContext) {
 	state.config.enabled = enabled;
-	pi.appendEntry(CONFIG_ENTRY_TYPE, { ...state.config });
+	// Session entries represent only the command's enabled override; file-only
+	// settings such as summaryStyle should continue to follow configuration.
+	pi.appendEntry(CONFIG_ENTRY_TYPE, { enabled });
 	refreshTranscript();
 	ctx.ui.notify(`Compact transcript: ${enabled ? "on" : "off"}`, "info");
 }
@@ -1314,8 +1407,13 @@ export default function compactTranscript(pi: ExtensionAPI) {
 	registerCommand(pi);
 
 	pi.registerEntryRenderer<SummaryData>(SUMMARY_ENTRY_TYPE, (entry, _options, theme) => {
+		// Summaries are still recorded while hidden, so they reappear if switched back on.
+		if (state.config.summaryStyle === "off") return undefined;
 		const line = summaryLine(normalizeSummary(entry.data));
 		if (!line) return undefined;
+		if (state.config.summaryStyle === "quote") {
+			return new Markdown(`> ${line}`, 0, 0, getMarkdownTheme());
+		}
 		return new Text(theme.fg("muted", line), 0, 0);
 	});
 
@@ -1382,17 +1480,23 @@ export default function compactTranscript(pi: ExtensionAPI) {
 		}
 	});
 
+	// Calls one tool makes through another (an MCP proxy, codemode) carry
+	// parentToolCallId and get no row in Pi. Tracking them would split bursts of
+	// the visible tool and point the thought ticker at a row that does not exist.
 	pi.on("tool_execution_start", (event, ctx) => {
+		if (event.parentToolCallId) return;
 		captureTheme(ctx);
 		beginTool(event.toolCallId, event.toolName, event.args);
 	});
 
 	pi.on("tool_execution_update", (event, ctx) => {
+		if (event.parentToolCallId) return;
 		captureTheme(ctx);
 		updateToolResult(event.toolCallId, event.partialResult, false, true);
 	});
 
 	pi.on("tool_execution_end", (event, ctx) => {
+		if (event.parentToolCallId) return;
 		captureTheme(ctx);
 		updateToolResult(event.toolCallId, event.result, event.isError, false);
 	});

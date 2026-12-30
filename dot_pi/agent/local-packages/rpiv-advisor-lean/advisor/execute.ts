@@ -20,8 +20,8 @@ import {
 	findLatestAdvisorEvidence,
 	findLatestUserRequest,
 	messagesAfterCheckpoint,
-} from "./checkpoint.js";
-import { getInventoryMessage, mergeInventoryWithAdvisorMessages } from "./inventory.js";
+} from "./checkpoint.ts";
+import { getInventoryMessage, mergeInventoryWithAdvisorMessages } from "./inventory.ts";
 import {
 	ERR_ABORTED_DETAIL,
 	ERR_CALL_ABORTED,
@@ -35,25 +35,34 @@ import {
 	errNoApiKey,
 	errNoApiKeyDetail,
 	msgConsulting,
-} from "./messages.js";
-import { getRuntimeCompleteSimple, loadCompleteSimple } from "./pi-compat.js";
-import { getAdvisorSystemPrompt } from "./prompt.js";
-import { collectActiveProtocolContext, renderActiveProtocolContext } from "./protocol.js";
+} from "./messages.ts";
+import { getRuntimeCompleteSimple, loadCompleteSimple, withHostRetry } from "./pi-compat.ts";
+import { getAdvisorSystemPrompt } from "./prompt.ts";
+import { collectActiveProtocolContext, renderActiveProtocolContext } from "./protocol.ts";
 import {
 	getAdvisorProtocolMode,
 	getMaxDiffChars,
 	getMaxSkillToolRounds,
 	loadAdvisorConfig,
 	type ProtocolMode,
-} from "./config.js";
-import { runAdvisorWithSkillTools } from "./skill-tools.js";
-import { getAdvisorEffort, getAdvisorModel } from "./state.js";
+} from "./config.ts";
+import { runAdvisorWithSkillTools } from "./skill-tools.ts";
+import { getAdvisorEffort, getAdvisorModel } from "./state.ts";
 import {
 	type AdvisorCheckpointState,
 	buildLeanAdvisorMessages,
 	type LeanMetrics,
 	type LeanResult,
-} from "./lean-scribe.js";
+} from "./lean-scribe.ts";
+
+/**
+ * The session id sent with every advisor and scribe call. Providers derive the
+ * prompt cache key and session-affinity headers from it. It is stable per Pi
+ * session, and distinct from the executor's id so the advisor never shares the
+ * executor's cache key or Codex websocket. Provider resources held under it are
+ * released on `session_shutdown` (see register.ts).
+ */
+export const advisorSessionId = (ctx: ExtensionContext): string => `advisor-${ctx.sessionManager.getSessionId()}`;
 
 interface AdvisorDetails {
 	advisorModel?: string;
@@ -192,7 +201,13 @@ export async function executeAdvisor(
 		// Copilot's OAuth-specific baseUrl. Do not pass the preflight key/headers
 		// to this path: explicit overrides would bypass that resolution and
 		// reintroduce the endpoint mismatch.
-		const completeSimple = runtimeCompleteSimple ?? (await loadCompleteSimple());
+		const hostCompleteSimple = runtimeCompleteSimple ?? (await loadCompleteSimple());
+		// One wrapper for the scribe, the advisor and its skill-tool rounds: each
+		// request carries the advisor session id and is retried on transient
+		// provider errors under Pi's own retry settings.
+		const sessionId = advisorSessionId(ctx);
+		const completeSimple: typeof hostCompleteSimple = ((model: any, request: any, options?: any) =>
+			withHostRetry(pi, () => hostCompleteSimple(model, request, { ...options, sessionId }), signal)) as any;
 		const requestOptions = runtimeCompleteSimple
 			? { signal, reasoning: effort }
 			: { apiKey: auth.apiKey, headers: auth.headers, signal, reasoning: effort };
@@ -250,7 +265,7 @@ export async function executeAdvisor(
 			maxDiffChars: getMaxDiffChars(advisorCfg),
 		});
 
-		const inventoryMessage = getInventoryMessage(pi.getAllTools());
+		const inventoryMessage = getInventoryMessage(pi.getAllTools(), pi.getActiveTools?.());
 		const messages: Message[] = mergeInventoryWithAdvisorMessages(inventoryMessage, leanResult.messages);
 		const systemPrompt = getAdvisorSystemPrompt(advisorCfg.systemPromptFile);
 		const configuredToolRounds = getMaxSkillToolRounds(advisorCfg);

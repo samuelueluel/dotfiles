@@ -8,7 +8,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { Tool, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { getAllowedSkillRoots, resolveAllowedSkillPath } from "./protocol.js";
+import { getAllowedSkillRoots, resolveAllowedSkillPath } from "./protocol.ts";
 
 const MAX_READ_CHARS = 20_000;
 const MAX_SKILL_FILE_BYTES = 256_000;

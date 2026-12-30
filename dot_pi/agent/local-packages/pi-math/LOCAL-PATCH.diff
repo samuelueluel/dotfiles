@@ -1,8 +1,87 @@
-diff --git a/src/markdown-patch.ts b/src/markdown-patch.ts
-index f7f05d8..24db8cb 100644
---- a/src/markdown-patch.ts
-+++ b/src/markdown-patch.ts
-@@ -149,7 +149,7 @@ export function installMarkdownMathPatch(renderer: TerminalMathRenderer): MathPa
+--- upstream/package.json
++++ local/package.json
+@@ -1,67 +1,25 @@
+ {
+-  "name": "@monotykamary/pi-math",
+-  "version": "0.5.18",
+-  "description": "Render LaTeX as terminal images in Pi's TUI.",
+-  "author": "Fadouse",
+-  "homepage": "https://github.com/monotykamary/pi-math#readme",
+-  "repository": {
+-    "type": "git",
+-    "url": "git+https://github.com/monotykamary/pi-math.git"
+-  },
+-  "bugs": {
+-    "url": "https://github.com/monotykamary/pi-math/issues"
+-  },
++  "name": "pi-math-safe",
++  "version": "0.5.18-local.1",
++  "description": "Locally patched display-only terminal math renderer for Pi (inline math left to Pi native renderer).",
+   "type": "module",
+   "main": "./src/index.ts",
+-  "exports": {
+-    ".": "./src/index.ts"
+-  },
+-  "files": [
+-    "src/*.ts",
+-    "docs/images/*.png",
+-    "docs/*.md",
+-    "README.md",
+-    "LICENSE"
+-  ],
+   "pi": {
+     "extensions": [
+       "./src/index.ts"
+     ]
+   },
+-  "scripts": {
+-    "typecheck": "tsc --noEmit",
+-    "test": "node --import tsx --test test/*.test.ts",
+-    "check": "bun run typecheck && bun run test",
+-    "test:pi": "node scripts/test-pi-compat.mjs",
+-    "visual": "node --import tsx test/visual-fixture.ts"
+-  },
+-  "peerDependencies": {
+-    "@earendil-works/pi-coding-agent": "*",
+-    "@earendil-works/pi-tui": "*"
+-  },
+-  "devDependencies": {
+-    "@earendil-works/pi-coding-agent": "1.12.0",
+-    "@earendil-works/pi-tui": "1.12.0",
+-    "@types/node": "^24.12.0",
+-    "tsx": "^4.20.6",
+-    "typescript": "^5.9.3"
+-  },
+   "dependencies": {
+     "@resvg/resvg-js": "^2.6.2",
+     "mathjax-full": "^3.2.2"
+   },
+-  "keywords": [
+-    "pi-package",
+-    "pi",
+-    "latex",
+-    "math",
+-    "mathjax",
+-    "terminal-image",
+-    "kitty",
+-    "svg"
+-  ],
+-  "engines": {
+-    "node": ">=22.19.0"
++  "peerDependencies": {
++    "@earendil-works/pi-coding-agent": "*",
++    "@earendil-works/pi-tui": "*"
+   },
+-  "license": "MIT"
++  "upstream": {
++    "package": "@monotykamary/pi-math",
++    "version": "0.5.18",
++    "repository": "https://github.com/monotykamary/pi-math"
++  }
+ }
+--- upstream/src/markdown-patch.ts
++++ local/src/markdown-patch.ts
+@@ -149,7 +149,7 @@
        const imageIds = new Map<string, number>();
        transformed = expandMathInMarkdown(source, (latex, display, context) => {
          const inline = !display && !context.standalone;

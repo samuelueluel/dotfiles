@@ -50,20 +50,39 @@ export function stableStringify(value: unknown): string {
 	return `{${entries.join(",")}}`;
 }
 
-function buildInventoryBlock(tools: ToolInfo[]): string {
+const DEFERRED_DESCRIPTION_CHARS = 160;
+
+function deferredLine(tool: ToolInfo): string {
+	const text = (tool.description ?? "").replace(/\s+/g, " ").trim();
+	const short = text.length > DEFERRED_DESCRIPTION_CHARS ? `${text.slice(0, DEFERRED_DESCRIPTION_CHARS - 1)}…` : text;
+	return `- ${tool.name}: ${short}`;
+}
+
+// Active tools are listed in full. The MCP adapter also registers every tool
+// of its servers as deferred (about 90 of them); their schemas would add some
+// 25,000 tokens to each consultation, so they get one line each.
+function buildInventoryBlock(tools: ToolInfo[], activeNames: ReadonlySet<string> | undefined): string {
+	const active = activeNames ? tools.filter((t) => activeNames.has(t.name)) : tools;
+	const deferred = activeNames ? tools.filter((t) => !activeNames.has(t.name)) : [];
 	// Omit `sourceInfo` — its `path` field is install-location-dependent and
 	// would bust cache parity across machines/reinstalls.
-	return tools
-		.map((t) => `### ${t.name}\n${t.description}\n\nParameters: ${stableStringify(t.parameters)}`)
-		.join("\n\n---\n\n");
+	const blocks = active.map(
+		(t) => `### ${t.name}\n${t.description}\n\nParameters: ${stableStringify(t.parameters)}`,
+	);
+	if (deferred.length > 0) {
+		blocks.push(
+			`### Not loaded in this session\nRegistered but not directly callable now; MCP tools among them are reached through a proxy tool or codemode.\n${deferred.map(deferredLine).join("\n")}`,
+		);
+	}
+	return blocks.join("\n\n---\n\n");
 }
 
 // Returns `undefined` when the registry is empty (no extensions loaded) so
 // callers can skip prepending an empty block that would still cost a cache unit.
-export function getInventoryMessage(tools: ToolInfo[]): Message | undefined {
+export function getInventoryMessage(tools: ToolInfo[], activeNames?: readonly string[]): Message | undefined {
 	if (tools.length === 0) return undefined;
 	const sorted = [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-	const inventoryBlock = buildInventoryBlock(sorted);
+	const inventoryBlock = buildInventoryBlock(sorted, activeNames ? new Set(activeNames) : undefined);
 	// Include descriptions and schemas, not only names. A /reload can change a
 	// tool's parameters (for example advisor's optional question) without changing
 	// the registered name set; a name-only signature would retain stale inventory.

@@ -1,6 +1,6 @@
 {
   "name": "pi-math-safe",
-  "version": "0.5.8-local.1",
+  "version": "0.5.18-local.1",
   "description": "Locally patched display-only terminal math renderer for Pi (inline math left to Pi native renderer).",
   "type": "module",
   "main": "./src/index.ts",
@@ -19,8 +19,7 @@
   },
   "upstream": {
     "package": "@monotykamary/pi-math",
-    "version": "0.5.8",
-    "commit": "a9b42f7",
+    "version": "0.5.18",
     "repository": "https://github.com/monotykamary/pi-math"
   }
 }
