@@ -185,22 +185,6 @@ RAMA_IMG=ghcr.io/nathanw1014/strix-halo-llamacpp:vulkan
 # The implementation lives in ~/.local/bin/lem-load-model so both paths
 # use the same speculative-decoding, reasoning, KV-cache, and slot menus.
 
-# Small FIM autocomplete model for Zed (Continue → :8081). Runs on the iGPU ALONGSIDE
-# the main model, on its own name/port so a main-model swap doesn't evict it. No MTP (not an
-# MTP build); small ctx since autocomplete prompts are short. The NPU has no coder model, so
-# real code completion has to live on the iGPU — §2.J / §8.E.2. Served id: Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
-AUTOCOMPLETE_MODEL=hf://Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF:Q4_K_M
-serve-autocomplete() {
-  echo "Pulling latest $RAMA_IMG …"
-  podman pull "$RAMA_IMG"
-  ramalama stop coder 2>/dev/null
-  local i=0
-  while ss -tln 2>/dev/null | grep -q ':8081 ' && (( i < 30 )); do sleep 0.5; (( i++ )); done
-  ramalama serve -d -n coder -p 8081 --image "$RAMA_IMG" --ctx-size 8192 --runtime-args="--parallel 1 -fa on" "$AUTOCOMPLETE_MODEL" \
-    && echo "▶ serving autocomplete (FIM, parallel 1, FA on) at http://localhost:8081/v1"
-}
-alias stop-autocomplete='ramalama stop coder'
-
 # Embedder (:8082) and reranker (:8083) are served on demand by Lemonade since
 # 2026-10-16, on the halo-box Vulkan build, behind lemonade-embed-proxy.service.
 # The proxy keeps the client-facing model names fixed (zotero-mcp drops its index
@@ -247,12 +231,12 @@ alias stop-vlm='ramalama stop vlm'
 # Parses both the /v1/models API and the host process list for the exact .gguf name and MTP status.
 model-check() {
   local p name id full_cmd exact_file
-  for entry in "8081:autocomplete" "8082:embedder" "8083:reranker" "8084:vlm"; do
+  for entry in "8082:embedder" "8083:reranker" "8084:vlm"; do
     p="${entry%%:*}"; name="${entry##*:}"
     
     # Get the base ID from the API to confirm it is actually responding
     id=$(curl -sf "http://localhost:$p/v1/models" 2>/dev/null \
-           | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+           | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
            
     if [[ -z "$id" ]]; then
       printf '  :%s  %-13s —\n' "$p" "$name"
@@ -307,8 +291,8 @@ model-check() {
 }
 
 
-# Zed local LLM provider API key (dummy — no auth needed for Ramalama)
-export RAMALAMA_LOCAL_API_KEY=dummy
+# Zed local LLM provider API key (dummy — Lemonade needs no auth)
+export LEMONADE_LOCAL_API_KEY=dummy
 
 alias pi-rebuild='podman build --no-cache -t localhost/pi-safe:latest -f "$HOME/dotfiles/dot_pi/Containerfile" "$HOME/dotfiles"'
 
@@ -673,20 +657,18 @@ LEM_API="http://127.0.0.1:13305/api/v1"
 
 # lem-status: show all loaded models across every slot category, Ramalama, OCR pipelines, and active Pi sessions
 lem-status() {
-  local _coder_id _embedder_id _reranker_id _vlm_id _zsurya_id _dsurya_id _zvlm_id
-  _coder_id=$(curl -sf -m 2 "http://localhost:8081/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  _embedder_id=$(curl -sf -m 2 "http://localhost:8082/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  _reranker_id=$(curl -sf -m 2 "http://localhost:8083/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  _vlm_id=$(curl -sf -m 2 "http://localhost:8084/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  local _embedder_id _reranker_id _vlm_id _zsurya_id _dsurya_id _zvlm_id
+  _embedder_id=$(curl -sf -m 2 "http://localhost:8082/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
+  _reranker_id=$(curl -sf -m 2 "http://localhost:8083/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
+  _vlm_id=$(curl -sf -m 2 "http://localhost:8084/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
   # OCR pipelines: Zotero processing runs (zotero-surya :18090, zotero-vlm-rocm :18084)
   # and doc-read's own Surya (doc-read-surya :18091, only while an ingest OCRs)
-  _zsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18090/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  _dsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18091/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-  _zvlm_id=$(curl -sf -m 2 "http://127.0.0.1:18084/v1/models" 2>/dev/null | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+  _zsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18090/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
+  _dsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18091/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
+  _zvlm_id=$(curl -sf -m 2 "http://127.0.0.1:18084/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
 
   python3 - \
     "$(curl -s -m 5 "$LEM_API/health" 2>/dev/null || true)" \
-    "${_coder_id:-}" \
     "${_embedder_id:-}" \
     "${_reranker_id:-}" \
     "${_vlm_id:-}" \
@@ -764,12 +746,11 @@ else:
 
 print()
 
-# 2. Ramalama
-banner("Ramalama", ":8081-:8084")
-coder = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else ""
-embedder = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else ""
-reranker = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
-vlm = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else ""
+# 2. Support models (embedder, reranker, VLM)
+banner("Support models", ":8082-:8084")
+embedder = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else ""
+reranker = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else ""
+vlm = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 
 def rama_fmt(val, port):
     if val:
@@ -777,7 +758,6 @@ def rama_fmt(val, port):
         return f"{c_green}active{c_reset}   :{port}  {short_val}"
     return f"{c_dim}off{c_reset}      :{port}"
 
-print(f"  {c_dim}coder{c_reset}         {rama_fmt(coder, 8081)}")
 # :8082/:8083 answer via lemonade-embed-proxy; "active" means the proxy is up.
 # Whether the model is resident shows in the Lemonade section above.
 print(f"  {c_dim}embedder{c_reset}      {rama_fmt(embedder, 8082)}  {c_dim}(proxy → Lemonade){c_reset}")
@@ -787,9 +767,9 @@ print(f"  {c_dim}vlm{c_reset}           {rama_fmt(vlm, 8084)}")
 print()
 
 # 3. OCR pipelines (load on demand, stop when their run ends)
-zsurya = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
-dsurya = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else ""
-zvlm = sys.argv[8] if len(sys.argv) > 8 and sys.argv[8] else ""
+zsurya = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else ""
+dsurya = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
+zvlm = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else ""
 active = sum(bool(x) for x in (zsurya, dsurya, zvlm))
 banner("OCR pipelines", f"{active} loaded" if active else "idle")
 print(f"  {c_dim}surya zotero{c_reset}  {rama_fmt(zsurya, 18090)}")

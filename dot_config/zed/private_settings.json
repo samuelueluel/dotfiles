@@ -46,8 +46,8 @@
   },
   "agent": {
     "default_model": {
-      "provider": "ramalama-local",
-      "model": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF"
+      "provider": "lemonade-local",
+      "model": "UD-IQ4_XS"
     },
     "dock": "left",
     "favorite_models": [],
@@ -57,17 +57,18 @@
     // inline assist for local thinking models. (agent panel uses the non-streaming path.)
     "inline_assistant_use_streaming_tools": false
   },
-  // Local Ramalama :8080 — for inline assist, agent panel, git commit messages, etc.
-  // API key: set RAMALAMA_LOCAL_API_KEY=dummy in your environment (or zed won't connect)
+  // Local Lemonade :13305 — for inline assist, agent panel, git commit messages, etc.
+  // A request loads the model if it is not resident (~65 s, ~90 GB), so stop Halogen first.
+  // API key: set LEMONADE_LOCAL_API_KEY=dummy in your environment (or zed won't connect)
   "language_models": {
     "openai_compatible": {
-      "ramalama-local": {
-        "api_url": "http://localhost:8080/v1",
+      "lemonade-local": {
+        "api_url": "http://127.0.0.1:13305/api/v1",
         "available_models": [
           {
-            "name": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
-            "display_name": "Qwen3.6-35B (local)",
-            "max_tokens": 131072,
+            "name": "UD-IQ4_XS",
+            "display_name": "Qwen3.8 Flash-Next IQ4 (local)",
+            "max_tokens": 262144,
             "capabilities": {
               "tools": true,
               "images": false,
@@ -81,21 +82,13 @@
       }
     }
   },
-  // OpenCode via ACP — reads model config from ~/.config/opencode/opencode.jsonc (local Ramalama :8080)
   "agent_servers": {
     "pi-acp": {
       "type": "custom",
       "command": "npx",
       "args": ["-y", "pi-acp"]
-    },
-    "OpenCode": {
-      "type": "custom",
-      "command": "/home/linuxbrew/.linuxbrew/bin/opencode",
-      "args": ["acp", "--cwd", "/var/home/samuel"]
     }
   },
-  // FIM edit prediction — Qwen2.5-Coder-1.5B on :8081 (start with: serve-autocomplete)
-  // To re-enable: change provider back to "open_ai_compatible_api"
   "edit_predictions": {
     "provider": "none"
   },

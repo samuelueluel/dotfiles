@@ -4,6 +4,7 @@ set -euo pipefail
 
 MODEL_PICKER="${PI_LOCAL_MODEL_PICKER:-$HOME/.local/bin/pi-pick-local-model}"
 MODEL_LOADER="${PI_LOCAL_MODEL_LOADER:-$HOME/.local/bin/lem-load-model}"
+HALOGEN="${PI_HALOGEN:-$HOME/.local/bin/halogen}"
 
 # Detached tmux launchers do not source .zshrc; keep every gum menu on the
 # same New Mexico palette as ordinary pi/beta.
@@ -25,18 +26,29 @@ command -v "$MODEL_LOADER" >/dev/null 2>&1 || {
 model_id=$("$MODEL_PICKER") || exit 1
 [[ -n "$model_id" ]] || exit 1
 
-# Use the shared loader so local model startup gets the same Lemonade/gum menus
-# and runtime settings as the ordinary pi command. No cloud model is a fallback.
-"$MODEL_LOADER" "$model_id"
-
-pi_model_id="$model_id"
+# Start the model on its own engine, exactly as the ordinary pi command does.
+# No cloud model is a fallback.
+case "$model_id" in
+  halogen/*)
+    hal_variant=w4b
+    [[ "$model_id" == *iq4* ]] && hal_variant=iq4
+    [[ "$model_id" == *q4xl* ]] && hal_variant=q4xl
+    "$HALOGEN" ensure "$hal_variant"
+    model_flag="$model_id"
+    ;;
+  *)
+    "$HALOGEN" stop 2>/dev/null || true
+    "$MODEL_LOADER" "$model_id"
+    model_flag="local/$model_id"
+    ;;
+esac
 
 PI_STATE_DIR="$HOME/.pi/running"
 mkdir -p "$PI_STATE_DIR"
 STATE_FILE="$PI_STATE_DIR/$$.state"
 export PI_STATE_FILE="$STATE_FILE"
-printf 'type=pi\nmodel=local/%s\nthinking=max\ncwd=Music\nsandbox=unsandboxed\n' \
-  "$pi_model_id" > "$STATE_FILE"
+printf 'type=pi\nmodel=%s\nthinking=max\ncwd=Music\nsandbox=unsandboxed\n' \
+  "$model_flag" > "$STATE_FILE"
 trap 'rm -f "$STATE_FILE"' EXIT INT TERM
 
 printf '\033]2;Local Music Agent\007'
@@ -44,7 +56,7 @@ printf '\033]2;Local Music Agent\007'
 cd "$HOME"
 exec pi \
   --tui-mode fullscreen \
-  --model "local/$pi_model_id" \
+  --model "$model_flag" \
   --append-system-prompt "$HOME/.pi/agent/APPEND_SYSTEM_MUSIC.md" \
   --no-skills \
   --skill /var/home/samuel/.agents/skills/music \

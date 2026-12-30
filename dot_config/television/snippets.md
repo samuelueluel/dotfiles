@@ -77,8 +77,6 @@
 - AI: Halogen ensure (wait for health) | halogen ensure
 - AI: Halogen stop | halogen stop
 
-- AI: Serve autocomplete model (background) | serve-autocomplete
-- AI: Stop autocomplete model | stop-autocomplete
 - AI: Serve vector embedder (background) | serve-embedder
 - AI: Stop vector embedder | stop-embedder
 - AI: Serve reranker (background) | serve-reranker
