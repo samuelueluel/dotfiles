@@ -245,9 +245,6 @@ gestures {
 // ── Clipboard daemon ──────────────────────────────────────────────────────
 spawn-at-startup "sh" "-c" "rm -f ~/.local/share/cclip/db.sqlite3* && cclipd -s 2 -t image/png -t 'image/*' -t 'text/plain;charset=utf-8' -t 'text/*'"
 
-// ── Display management ────────────────────────────────────────────────────
-spawn-at-startup "kanshi"
-
 // ── Apps ──────────────────────────────────────────────────────────────────
 spawn-at-startup "blueman-applet"
 spawn-at-startup "sh" "-c" "sleep 5 && dropbox start -i"
@@ -259,13 +256,6 @@ spawn-at-startup "wayvibes" "/var/home/samuel/wayvibes/soundpacks/nk-cream/" "-v
 
 debug {
     honor-xdg-activation-with-invalid-serial
-}
-
-// TEMPORARY: xwayland-satellite 0.8.2 (image) breaks Steam/X11 popup menus.
-// Using Fedora's 0.8.3 from ~/.local/bin until 0.8.3 reaches F44 stable and the image picks it up;
-// then delete this block and ~/.local/bin/xwayland-satellite.
-xwayland-satellite {
-    path "/var/home/samuel/.local/bin/xwayland-satellite"
 }
 
 // ============================================================
@@ -635,6 +625,10 @@ binds {
     Mod+Ctrl+Left  { move-column-left; }
     Mod+Ctrl+Down  { move-window-down-or-to-workspace-down; }
     Mod+Ctrl+Right { move-column-right; }
+
+    // Put the focused window alone in a new workspace above/below the current one
+    Mod+Ctrl+Shift+W hotkey-overlay-title="Move window to new workspace above" { move-window-to-new-workspace-above; }
+    Mod+Ctrl+Shift+S hotkey-overlay-title="Move window to new workspace below" { move-window-to-new-workspace-below; }
 
     // -----------------------------------
     // RESIZE COLUMNS AND WINDOWS
