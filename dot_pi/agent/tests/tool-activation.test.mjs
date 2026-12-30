@@ -190,3 +190,26 @@ test("activation groups reject ambiguous ownership", () => {
     tools: ["shared-tool"],
   }), /belongs to both/);
 });
+
+test("permission filtering never activates tools that were inactive", () => {
+  const narrow = activation.createPermissionSurfaceTracker();
+  const allowed = ["read", "write", "ask_user", "mcp__turbovault", "mcp__turbovault__write_note"];
+  assert.deepEqual(
+    narrow(["read", "write", "ask_user", "mcp__turbovault"], allowed),
+    ["read", "write", "ask_user", "mcp__turbovault"],
+  );
+  // /plan and /auto withdrew these; a later permission pass must not undo that.
+  assert.deepEqual(narrow(["read", "mcp__turbovault"], allowed), ["read", "mcp__turbovault"]);
+  // A tool activated on demand (tool_search) stays.
+  assert.deepEqual(
+    narrow(["read", "mcp__turbovault__write_note"], allowed),
+    ["read", "mcp__turbovault__write_note"],
+  );
+});
+
+test("permission filtering restores only the tools it withheld itself", () => {
+  const narrow = activation.createPermissionSurfaceTracker();
+  assert.deepEqual(narrow(["read", "bash"], ["read"]), ["read"]);
+  assert.deepEqual(narrow(["read"], ["read", "bash", "edit"]), ["read", "bash"]);
+  assert.deepEqual(narrow(["read"], ["read", "bash", "edit"]), ["read"]);
+});

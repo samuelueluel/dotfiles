@@ -1,0 +1,9 @@
+{
+  "maxConcurrent": 1,
+  "widgetMode": "background",
+  "fleetView": true,
+  "fallbackSubagent": "none",
+  "toolDescriptionMode": "custom",
+  "workflowsEnabled": false,
+  "workflowToolExposure": "skill"
+}

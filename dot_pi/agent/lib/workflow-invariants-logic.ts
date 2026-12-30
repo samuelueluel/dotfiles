@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import { parseQualifiedMcpTool } from "./mcp-tool-name.ts";
 import * as os from "node:os";
 import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -870,6 +871,16 @@ export function parseMcpCall(
   if (typeof toolName !== "string" || !toolName) return empty;
   const record =
     input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+
+  // Individual tools: `mcp__<server>__<tool>`, whose input is the arguments.
+  const qualified = parseQualifiedMcpTool(toolName);
+  if (qualified) {
+    return {
+      server: qualified.server,
+      operation: stripServerPrefix(qualified.operation, qualified.server),
+      args: record,
+    };
+  }
 
   // Namespace proxies: `mcp__<server>` carrying `{ tool, args }`. Resolved
   // generically so a newly proxied server cannot silently bypass hook logic.

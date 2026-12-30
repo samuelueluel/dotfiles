@@ -37,11 +37,11 @@ Use these authoritative paths directly instead of blind top-level searching:
    - Use the single `mcp__turbovault` namespace proxy exclusively. Call it with the server's raw tool name, e.g. `{ tool: "search", args: { ... } }` or `{ tool: "read_note", args: { ... } }`; it forwards to TurboVault without loading every MCP schema into context.
    - Read the `obsidian` skill (`~/.agents/skills/obsidian/SKILL.md`) when searching or inspecting vault notes.
    - NEVER use raw bash tools (`cat`, `grep`, `sed`, `find`) directly on Obsidian vault files.
-   - Do not use the generic `mcp` gateway, `mcpScript`, curl, or another MCP server as a workaround.
+   - Do not use the generic `mcp` gateway, `codemode` scripts, curl, or another MCP server as a workaround.
 
 2. **Zotero Library:**
    - Use the single `mcp__zotero` namespace proxy for read-only literature searches and metadata queries (e.g. `{ tool: "search_bibliography_entries", args: { ... } }` or `{ tool: "get_item_metadata", args: { ... } }`).
-   - Read the `zotero` skill (`~/.agents/skills/zotero/SKILL.md`) when searching references.
+   - Read the matching Zotero skill when searching references: `~/.agents/skills/zotero-library/SKILL.md` for items and metadata, `~/.agents/skills/zotero-source-reading/SKILL.md` for passages.
    - NEVER curl raw HTTP endpoints (`http://127.0.0.1:13308/mcp`).
 
 3. **Research Scripts (Stata .do, Python, R), System Repos, and Config Files:**

@@ -1,0 +1,65 @@
+--- a/src/settings.ts
++++ b/src/settings.ts
+@@ -669,7 +669,16 @@
+ 
+ /** Load merged settings: global provides defaults, project overrides. */
+ export function loadSettings(cwd: string = process.cwd()): SubagentsSettings {
+-  return { ...readSettingsFile(globalPath()), ...readSettingsFile(projectPath(cwd)) };
++  const merged: SubagentsSettings = { ...readSettingsFile(globalPath()), ...readSettingsFile(projectPath(cwd)) };
++  // LOCAL: the shell launchers set this per session (1 for local models, 4 for
++  // cloud). It bounds background and blocking agents alike, because a local
++  // model serves one chat at a time either way.
++  const envMax = Number.parseInt(process.env.PI_SUBAGENTS_MAX_CONCURRENT ?? "", 10);
++  if (envMax >= 1 && envMax <= MAX_CONCURRENT_CEILING) {
++    merged.maxConcurrent = envMax;
++    merged.maxConcurrentForeground = envMax;
++  }
++  return merged;
+ }
+ 
+ /**
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -100,6 +100,17 @@
+ import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
+ import { escapeXml } from "./xml.js";
+ 
++/**
++ * LOCAL: recover an agent ID that a model expanded back into a full UUID. IDs
++ * are the first 17 UUID characters; only a unique top-level prefix match is
++ * accepted, so arbitrary strings never address an agent.
++ */
++export function resolveExpandedAgentId(ref: string, records: readonly AgentRecord[]): AgentRecord | undefined {
++  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)) return undefined;
++  const matches = records.filter(record => isTopLevelAgent(record) && ref.startsWith(record.id));
++  return matches.length === 1 ? matches[0] : undefined;
++}
++
+ // ---- Shared helpers ----
+ 
+ /** Tool execute return value for a text response. */
+@@ -733,6 +744,8 @@
+   const resolveAgentRef = (ref: string): AgentRecord | undefined => {
+     const byId = manager.getRecord(ref);
+     if (byId) return byId;
++    const expanded = resolveExpandedAgentId(ref, manager.listAgents()); // LOCAL
++    if (expanded) return expanded;
+     const resolved = manager.resolveMention(ref);
+     return resolved?.kind === "live" ? resolved.record : undefined;
+   };
+@@ -2429,6 +2442,7 @@
+           return textResult(
+             `Agent ${isQueued ? "queued" : "resumed"} in background.\n` +
+             `Agent ID: ${id}\n` +
++            `ID note: copy this exact 17-character token; do not expand it into a full UUID.\n` + // LOCAL
+             `Type: ${existing.type}\n` +
+             (record.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+             (isQueued ? `Position: queued (max ${manager.getMaxConcurrent()} concurrent)\n` : "") +
+@@ -2486,6 +2500,7 @@
+         return textResult(
+           `${fallbackNote}Agent ${isQueued ? "queued" : reopenOptions ? "resumed from its saved session" : "started"} in background.\n` +
+           `Agent ID: ${id}\n` +
++          `ID note: copy this exact 17-character token; do not expand it into a full UUID.\n` + // LOCAL
+           `Type: ${displayName}\n` +
+           `Description: ${params.description}\n` +
+           (record?.outputFile ? `Output file: ${record.outputFile}\n` : "") +

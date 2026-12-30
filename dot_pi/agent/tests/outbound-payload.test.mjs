@@ -131,8 +131,9 @@ test("activation ownership keeps the registry from bypassing permission", async 
   assert.match(permissionSource, /registerToolActivationReconciler/);
 });
 
-test("workflow retirement is enforced at the registration boundary", async () => {
+test("scripted workflows stay off and unregistered", async () => {
+  const settings = JSON.parse(await readFile(join(AGENT_DIR, "subagents.json"), "utf8"));
+  assert.equal(settings.workflowsEnabled, false);
   const source = await readFile(join(AGENT_DIR, "local-packages/pi-subagents/src/index.ts"), "utf8");
-  assert.doesNotMatch(source, /WORKFLOWS_RETIRED|workflowTool|WORKFLOW_FILE_FLAG/);
-  assert.doesNotMatch(source, /registerEntryRenderer<.*Workflow|showWorkflowsMenu|setWorkflowSource/);
+  assert.match(source, /if \((?:!)?isWorkflowsEnabled\(\)/);
 });

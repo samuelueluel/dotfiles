@@ -15,9 +15,9 @@ RUN NONINTERACTIVE=1 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Hom
 ENV PATH="/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH"
 
 COPY dot_Brewfile-container /tmp/Brewfile
-RUN brew bundle --file=/tmp/Brewfile --jobs=1
-
-RUN npm install -g pi-mcp-adapter pi-agent-extensions pi-web-access
+# Drop the download cache in the same layer; it added 800 MB to the image.
+# Pi's extensions are not installed here: every launcher mounts ~/.pi.
+RUN brew bundle --file=/tmp/Brewfile --jobs=1 && rm -rf "$(brew --cache)"
 
 # tmux config loaded by the launch wrappers (podman run --entrypoint tmux ... -f /etc/pi-tmux.conf).
 # tmux daemonizes its server, which double-forks and reparents to PID 1 (tini). Without this,

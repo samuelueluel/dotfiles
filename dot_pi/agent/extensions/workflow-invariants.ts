@@ -36,16 +36,19 @@ import {
   DOTFILES_ROOT,
   VAULT_ROOT,
 } from "../lib/workflow-invariants-logic.js";
+import { isMcpProxyTool, parentCallId } from "../lib/mcp-tool-name.ts";
 
 // Count of zotero_audit_claims executions that passed pre-dispatch checks in
 // the current session. Reset on session_start. Caps the audit cycle at one
-// initial call plus one corrected resubmission; mcpScript-wrapped audits are
-// invisible here and are governed by skill guidance instead.
+// initial call plus one corrected resubmission. Audits run from a codemode
+// script count too.
 let auditClaimDispatches = 0;
+// IDs of running MCP proxy calls, whose operation runs again as a nested call.
+const proxyCallIds = new Set<string>();
 
 // Signatures of completed Zotero retrieval calls in the current session, used
 // by the post-tool duplicate-retrieval nudge. Bounded and reset on
-// session_start; mcpScript-internal calls do not surface as tool results.
+// session_start; calls made inside a codemode script are not annotated.
 const retrievalSignatures = new Map<string, number>();
 
 export default function workflowInvariantsExtension(pi: ExtensionAPI): void {
@@ -110,6 +113,7 @@ export default function workflowInvariantsExtension(pi: ExtensionAPI): void {
         event.toolName.startsWith("zotero_") ||
         event.toolName.startsWith("turbovault_"))
     ) {
+      if (isMcpProxyTool(event.toolName)) proxyCallIds.add(event.toolCallId);
       const { healedInput, wasHealed } = healZoteroMcpArgs(event.toolName, event.input);
       if (wasHealed) {
         event.input = healedInput;
@@ -136,7 +140,9 @@ export default function workflowInvariantsExtension(pi: ExtensionAPI): void {
               reason: `Blocked by policy: zotero_audit_claims payload rejected pre-dispatch: ${check.reason}. Fix the payload and retry; rejected payloads do not consume the audit budget.`,
             };
           }
-          auditClaimDispatches += 1;
+          // The adapter repeats a proxied call as a nested call; count it once.
+          const parent = parentCallId(event);
+          if (parent === undefined || !proxyCallIds.has(parent)) auditClaimDispatches += 1;
           if (auditClaimDispatches > 2) {
             return {
               block: true,
@@ -328,7 +334,11 @@ export default function workflowInvariantsExtension(pi: ExtensionAPI): void {
   pi.on("tool_result", async (event) => {
     // Zotero RAG footgun annotator: all-non-positive reranks read as no evidence.
     // Silent on success, mixed/positive scores, errors, and non-search calls.
-    const rerankNote = checkZoteroSemanticResult(
+    // Nested calls are skipped: a proxied call is annotated on its outer result,
+    // and a codemode script would not show the note to the model.
+    proxyCallIds.delete(event.toolCallId);
+    const nested = parentCallId(event) !== undefined;
+    const rerankNote = nested ? null : checkZoteroSemanticResult(
       event.toolName,
       event.input,
       event.isError,
@@ -340,7 +350,7 @@ export default function workflowInvariantsExtension(pi: ExtensionAPI): void {
 
     // Duplicate-retrieval nudge and evidence-conflict note for Zotero reads.
     // Both are one-line, non-blocking, and silent on errors.
-    if (event.isError !== true) {
+    if (event.isError !== true && !nested) {
       const signature = retrievalSignature(event.toolName, event.input);
       const dupNote = duplicateRetrievalNote(signature, retrievalSignatures);
       if (dupNote) {

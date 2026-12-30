@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import {
+  createPermissionSurfaceTracker,
   filterToolNamesForActivation,
   registerToolActivationReconciler,
   resetToolActivationGroups,
@@ -48,15 +49,9 @@ const INSTALLED_PACKAGE_ENTRY = join(
   "pi-permission-system",
   "index.ts",
 );
-const CHILD_CONTEXT_ENTRY = join(
-  getAgentDir(),
-  "npm",
-  "node_modules",
-  "@tintinweb",
-  "pi-subagents",
-  "src",
-  "child-context.ts",
-);
+// The copy settings.json loads: the marker is module state, so any other copy
+// would never see a child session.
+const CHILD_CONTEXT_ENTRY = join(getAgentDir(), "local-packages", "pi-subagents", "src", "child-context.ts");
 const childContextModulePromise = import(CHILD_CONTEXT_ENTRY).catch(() => undefined);
 
 async function isInChildSessionContext(): Promise<boolean> {
@@ -173,6 +168,7 @@ export default async function processPermissionSystem(pi: ExtensionAPI): Promise
   // that intentionally remain inactive until their loader is called.
   resetToolActivationGroups(pi);
   const originalSetActiveTools = pi.setActiveTools.bind(pi);
+  const narrowToActiveSurface = createPermissionSurfaceTracker();
   let reconciling = false;
   const applyPermissionAndActivation = (names: readonly string[]) => {
     if (reconciling) {
@@ -216,7 +212,11 @@ export default async function processPermissionSystem(pi: ExtensionAPI): Promise
             // Record it for loaders, then apply capability activation without
             // allowing an inactive group back into the model-facing surface.
             const permittedAndActive = setPermissionAllowedTools(target, names);
-            applyPermissionAndActivation(permittedAndActive);
+            // Its set covers every registered tool, so keep deferred MCP tools
+            // and other inactive tools off until something activates them.
+            applyPermissionAndActivation(
+              narrowToActiveSurface(target.getActiveTools(), permittedAndActive),
+            );
           };
         }
         if (property !== "on") {

@@ -600,3 +600,98 @@ assert.equal(modeModule.PLAN_READONLY_MCP_ACTIONS.has("describe"), true);
 assert.equal(modeModule.PLAN_READONLY_MCP_ACTIONS.has("install"), false);
 assert.equal(modeModule.PLAN_READONLY_SUBAGENT_TYPES.has("explore"), true);
 assert.equal(modeModule.PLAN_READONLY_SUBAGENT_TYPES.has("executor"), false);
+
+test("plan accepts read-only MCP tools under their full names, and nothing disguised as one", async () => {
+  const harness = createHarness();
+  try {
+    await harness.command("plan");
+    const toolCall = harness.handlers.get("tool_call");
+    const blocked = async (toolName, input = {}, extra = {}) =>
+      (await toolCall({ toolName, toolCallId: "t", input, ...extra }, harness.context))?.block === true;
+
+    for (const name of [
+      "mcp__turbovault__quick_health_check",
+      "mcp__turbovault__read_note",
+      "mcp__turbovault__read_passage",
+      "mcp__zotero__list_libraries",
+      "mcp__zotero__semantic_search",
+      "mcp__zotero__find_in_pdf",
+    ]) {
+      assert.equal(await blocked(name), false, name);
+      assert.equal(await blocked(name, {}, { parentToolCallId: "outer" }), false, `${name} nested`);
+    }
+    assert.equal(await blocked("recall", { query: "x" }), false);
+
+    // The operation comes from the tool name; input fields cannot rename it.
+    for (const input of [{}, { name: "turbovault_read_note" }, { tool: "read_note" }, { command: "read_note" }]) {
+      assert.equal(await blocked("mcp__turbovault__delete_note", input), true, JSON.stringify(input));
+    }
+    assert.equal(await blocked("mcp__zotero__attach_file"), true);
+    assert.equal(await blocked("mcp__other__read_note"), true);
+    assert.equal(await blocked("mcp__turbovault__edit_note", { args: { dry_run: true } }), true);
+    assert.equal(await blocked("mcp__turbovault__edit_note", { dry_run: true }), false);
+    assert.equal(await blocked("mcp__turbovault__reindex_embeddings"), true);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("plan intake accepts the nested read of the exact plan note only", async () => {
+  intakeState.clearAllPlanIntakes();
+  const harness = createHarness();
+  try {
+    const planPath = "10_Projects/Plans/Example.md";
+    intakeState.beginPlanIntake({
+      sessionId: "mode-enforcement-test", planPath, planTitle: "Example", expectedStepIds: ["U1"],
+    });
+    const toolCall = harness.handlers.get("tool_call");
+    const blocked = async (toolName, input) =>
+      (await toolCall({ toolName, toolCallId: "n", parentToolCallId: "outer", input }, harness.context))?.block === true;
+    assert.equal(await blocked("mcp__turbovault__read_note", { path: planPath }), false);
+    assert.equal(await blocked("mcp__turbovault__read_note", { path: "other.md" }), true);
+    assert.equal(await blocked("mcp__turbovault__read_note", { path: "other.md", args: { path: planPath } }), true);
+    assert.equal(await blocked("mcp__turbovault__write_note", { path: planPath }), true);
+    assert.equal(await blocked("mcp__other__read_note", { path: planPath }), true);
+  } finally {
+    intakeState.clearAllPlanIntakes();
+    harness.cleanup();
+  }
+});
+
+test("manual asks once for a proxied MCP write and still asks for other nested writes", async () => {
+  const harness = createHarness();
+  try {
+    await harness.command("manual");
+    let prompts = 0;
+    let answer = true;
+    const context = {
+      ...harness.context,
+      hasUI: true,
+      ui: { ...harness.context.ui, confirm: async () => { prompts += 1; return answer; } },
+    };
+    const call = (event) => harness.handlers.get("tool_call")(event, context);
+    const outer = { toolName: "mcp__turbovault", toolCallId: "o1", input: { tool: "turbovault_write_note", args: { path: "a.md" } } };
+    const nested = (operation, parentToolCallId) => ({
+      toolName: `mcp__turbovault__${operation}`, toolCallId: "n", parentToolCallId, input: { path: "a.md" },
+    });
+
+    assert.notEqual((await call(outer))?.block, true);
+    assert.notEqual((await call(nested("write_note", "o1")))?.block, true);
+    assert.equal(prompts, 1);
+
+    // A different operation, an unknown parent, or a finished parent asks again.
+    await call(nested("delete_note", "o1"));
+    await call(nested("write_note", "script"));
+    assert.equal(prompts, 3);
+    await harness.handlers.get("tool_execution_end")({ toolCallId: "o1" }, context);
+    await call(nested("write_note", "o1"));
+    assert.equal(prompts, 4);
+
+    // A refused proxy call approves nothing.
+    answer = false;
+    assert.equal((await call({ ...outer, toolCallId: "o2" }))?.block, true);
+    assert.equal((await call(nested("write_note", "o2")))?.block, true);
+  } finally {
+    harness.cleanup();
+  }
+});

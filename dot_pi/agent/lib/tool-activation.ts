@@ -303,6 +303,29 @@ export function setPermissionAllowedTools(pi: ToolHost, names: readonly string[]
   return filterToolNamesForActivation(pi, names);
 }
 
+/**
+ * Narrow a permission-allowed list to tools that are already active, plus tools
+ * this same tracker withheld earlier. The permission package builds its list
+ * from every registered tool, including ones Pi or an extension registered as
+ * inactive (deferred MCP tools), so applying it directly would activate them
+ * all and send every schema with each request. Permission may remove tools and
+ * undo its own removals; it must not switch on anything else.
+ */
+export function createPermissionSurfaceTracker(): (
+  active: readonly string[],
+  allowed: readonly string[],
+) => string[] {
+  const withheld = new Set<string>();
+  return (active, allowed) => {
+    const allowedSet = new Set(allowed);
+    const activeSet = new Set(active);
+    for (const name of active) if (!allowedSet.has(name)) withheld.add(name);
+    const next = allowed.filter((name) => activeSet.has(name) || withheld.has(name));
+    for (const name of next) withheld.delete(name);
+    return next;
+  };
+}
+
 export function getPermissionAllowedTools(pi: ToolHost): readonly string[] | undefined {
   const allowed = bindingFor(pi).state.permissionAllowedTools;
   return allowed ? [...allowed] : undefined;

@@ -30,7 +30,7 @@ const jiti = createJiti(${JSON.stringify(childNpmRoot)}, {
     },
   },
 });
-const childContext = await jiti.import(join(process.env.PI_CODING_AGENT_DIR, "npm/node_modules/@tintinweb/pi-subagents/src/child-context.ts"));
+const childContext = await jiti.import(join(process.env.PI_CODING_AGENT_DIR, "local-packages/pi-subagents/src/child-context.ts"));
 // Import the mode module first so its process-local runtime exists before the
 // compatibility wrapper loads the installed package, just as the live Pi
 // process does before its first mode lifecycle event.
@@ -233,11 +233,11 @@ function runLifecycle(order) {
     `/tmp/permission-mode-lifecycle-${process.pid}-${order}`,
   );
   const packageRoot = resolve(runtimeRoot, "npm/node_modules/pi-permission-system");
-  const subagentsRoot = resolve(runtimeRoot, "npm/node_modules/@tintinweb/pi-subagents");
+  const subagentsRoot = resolve(runtimeRoot, "local-packages/pi-subagents");
   mkdirSync(dirname(packageRoot), { recursive: true });
   mkdirSync(dirname(subagentsRoot), { recursive: true });
   symlinkSync(dirname(permissionPath), packageRoot, "dir");
-  symlinkSync(resolve(npmRoot, "node_modules/@tintinweb/pi-subagents"), subagentsRoot, "dir");
+  symlinkSync(resolve(dirname(wrapperPath), "../../pi-subagents"), subagentsRoot, "dir");
 
   const env = {
     ...process.env,

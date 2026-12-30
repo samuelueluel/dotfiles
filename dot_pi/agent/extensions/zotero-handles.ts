@@ -2,13 +2,15 @@
 // search results so evidence_ids survive the agent's own output trimming.
 //
 // Covers zotero_semantic_search calls made through the MCP proxies
-// (mcp__zotero, mcp__turbovault, mcp). Calls made *inside* mcpScript never
-// surface as individual tool_result events and are not covered.
+// (mcp__zotero, mcp) or directly as mcp__zotero__zotero_semantic_search after
+// tool_search loads it. Nested calls are skipped: the adapter repeats each
+// proxied call as a nested one, and codemode scripts would swallow the footer.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { parentCallId } from "../lib/mcp-tool-name.ts";
+import { parseMcpCall } from "../lib/workflow-invariants-logic.ts";
 
-const PROXY_TOOLS = new Set(["mcp__zotero", "mcp__turbovault", "mcp"]);
-const TARGET = "zotero_semantic_search";
+const TARGET = "semantic_search";
 
 interface Hit {
   item: string;
@@ -42,10 +44,10 @@ function parseHits(text: string): Hit[] {
 export default function (pi: ExtensionAPI) {
   pi.on("tool_result", async event => {
     if (event.isError) return;
-    if (!PROXY_TOOLS.has(event.toolName)) return;
+    if (parentCallId(event) !== undefined) return;
 
-    const input = event.input as { tool?: string } | undefined;
-    if (input?.tool !== TARGET) return;
+    const { server, operation } = parseMcpCall(event.toolName, event.input);
+    if (server !== "zotero" || operation !== TARGET) return;
 
     const text = extractText(event.content);
     if (!text.includes("Evidence ID:")) return;

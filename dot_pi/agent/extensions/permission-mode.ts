@@ -5,6 +5,7 @@ import { DOCUMENT_ANALYSIS_TOOL_NAMES } from "../lib/document-analysis-bridge-po
 import { isSafeBashCommand } from "../lib/bash-policy.ts";
 import { registerPlanModeGate } from "../lib/permission-mode-gate.ts";
 import { getPlanIntake } from "../lib/plan-workflow-state.ts";
+import { isMcpProxyTool, parentCallId, parseQualifiedMcpTool } from "../lib/mcp-tool-name.ts";
 
 /**
  * Compatibility layer for the old modes.ts extension.
@@ -128,6 +129,8 @@ const READ_ONLY_MCP_OPERATIONS = new Set([
   "turbovault:get_notes_info",
   "turbovault:suggest_links",
   "turbovault:semantic_search",
+  "turbovault:read_passage",
+  "turbovault:embedding_index_status",
   // Zotero
   "zotero:get_annotations",
   "zotero:get_notes",
@@ -172,6 +175,17 @@ const READ_ONLY_MCP_OPERATIONS = new Set([
   "zotero:export_bibliography",
   "zotero:search_collections",
   "zotero:get_pdf_outline",
+  "zotero:detect_pdf_regions",
+  "zotero:find_in_pdf",
+  "zotero:render_pdf_page",
+  "zotero:collect_result_evidence",
+  "zotero:audit_claims",
+  "zotero:validate_comparison_manifest",
+  "zotero:validate_evidence_bundle",
+  "zotero:get_semantic_index_status",
+  "zotero:get_citation_neighbors",
+  "zotero:rank_works_by_inbound_citations",
+  "zotero:find_bibliographically_coupled_papers",
 ]);
 
 const READ_ONLY_MCP_BASELINE_NAMES = new Set([
@@ -256,7 +270,21 @@ function getMcpToolName(input: unknown): string {
   return "";
 }
 
+/** The forwarded operation: from the name for individual tools, else from the input. */
+function getMcpOperation(toolName: string, input: unknown): string {
+  const qualified = parseQualifiedMcpTool(toolName);
+  if (qualified) return qualified.operation;
+  return isMcpProxyTool(toolName) ? getMcpToolName(input) : toolName;
+}
+
+/** Operation without its server prefixes, for comparing a call with its nested copy. */
+function bareMcpOperation(operation: string): string {
+  return operation.replace(/-/g, "_").replace(/^(?:turbovault_|zotero_)+/, "");
+}
+
 function getMcpServerName(toolName: string, input: unknown): string {
+  const qualified = parseQualifiedMcpTool(toolName);
+  if (qualified) return qualified.server;
   if (toolName === "mcp__turbovault" || toolName.startsWith("turbovault_")) return "turbovault";
   if (toolName === "mcp__zotero" || toolName.startsWith("zotero_")) return "zotero";
   if (input && typeof input === "object") {
@@ -286,7 +314,12 @@ function getMcpArguments(input: unknown): Record<string, unknown> {
   return record;
 }
 
-function isReadOnlyMcpOperation(operation: string, server: string, input: unknown): boolean {
+function isReadOnlyMcpOperation(
+  operation: string,
+  server: string,
+  input: unknown,
+  args: Record<string, unknown> = getMcpArguments(input),
+): boolean {
   const normalized = operation.replace(/-/g, "_");
   if (!normalized) return false;
 
@@ -314,7 +347,6 @@ function isReadOnlyMcpOperation(operation: string, server: string, input: unknow
     }
   }
 
-  const args = getMcpArguments(input);
   if (
     (normalized === "turbovault_manage_tags" || normalized === "manage_tags")
     && String(args.operation ?? "").toLowerCase() === "list"
@@ -346,9 +378,16 @@ function isMcpToolCall(toolName: string): boolean {
 
 function isReadOnlyMcpCall(toolName: string, input: unknown): boolean {
   if (!isMcpToolCall(toolName)) return false;
-  const isProxy = toolName === "mcp" || toolName.startsWith("mcp__");
-  const operation = isProxy ? getMcpToolName(input) : toolName;
-  return isReadOnlyMcpOperation(operation, getMcpServerName(toolName, input), input);
+  const operation = getMcpOperation(toolName, input);
+  const server = getMcpServerName(toolName, input);
+  if (parseQualifiedMcpTool(toolName)) {
+    // Here the input is the arguments themselves, and the bare-name shortcuts
+    // below are only for the two vetted servers.
+    if (server !== "turbovault" && server !== "zotero") return false;
+    const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+    return isReadOnlyMcpOperation(operation, server, input, args);
+  }
+  return isReadOnlyMcpOperation(operation, server, input);
 }
 
 /**
@@ -368,6 +407,12 @@ function isPlanIntakeReadCall(toolName: string, input: unknown, planPath: string
   if (!path || path !== planPath.trim()) return false;
 
   if (toolName === "turbovault_read_note") return true;
+  const qualified = parseQualifiedMcpTool(toolName);
+  if (qualified) {
+    return qualified.server === "turbovault"
+      && bareMcpOperation(qualified.operation) === "read_note"
+      && requestedPath(record.path) === planPath.trim();
+  }
   if (toolName === "mcp__turbovault") return getMcpToolName(input) === "turbovault_read_note";
   if (toolName === "mcp") {
     if (record.action !== undefined) return false;
@@ -407,6 +452,7 @@ export const PLAN_ALLOWED_TOOLS = new Set([
   "advisor",
   "signal_loop_success",
   "smart_recall",
+  "recall",
   "smart_compact",
   ASK_USER_TOOL_NAME,
   // Read-only retrieval of child results; steering a child stays blocked.
@@ -725,6 +771,14 @@ export default function permissionModeExtension(pi: ExtensionAPI): void {
     return {};
   });
 
+  // Operations Samuel approved on a proxy call, keyed by that call's ID. The
+  // adapter runs the same operation again as a nested call, which must not ask
+  // a second time. Entries live only until the proxy call finishes.
+  const approvedProxyCalls = new Map<string, string>();
+  pi.on("tool_execution_end", async (event) => {
+    approvedProxyCalls.delete(event.toolCallId);
+  });
+
   pi.registerCommand("manual", {
     description: "Switch to manual permission mode",
     handler: async (_args, ctx) => {
@@ -833,7 +887,7 @@ export default function permissionModeExtension(pi: ExtensionAPI): void {
       // The generic mcp tool's status/list/search/describe/connect forms are
       // non-mutating; all server operations are checked against explicit
       // allowlists above. Unknown operations remain gated below.
-      const operation = getMcpToolName(event.input);
+      const operation = getMcpOperation(event.toolName, event.input);
       if (event.toolName === "mcp" && !operation) {
         return {};
       }
@@ -867,6 +921,14 @@ export default function permissionModeExtension(pi: ExtensionAPI): void {
         };
       }
       if (isAutomaticMode(currentMode)) return {};
+      const parent = parentCallId(event);
+      if (
+        parent !== undefined
+        && parseQualifiedMcpTool(event.toolName)
+        && approvedProxyCalls.get(parent) === bareMcpOperation(operation)
+      ) {
+        return {};
+      }
       if (!ctx.hasUI) {
         return {
           block: true,
@@ -881,6 +943,9 @@ export default function permissionModeExtension(pi: ExtensionAPI): void {
       );
       if (!approved) {
         return { block: true, reason: "MCP operation rejected in manual mode." };
+      }
+      if (operation && isMcpProxyTool(event.toolName)) {
+        approvedProxyCalls.set(event.toolCallId, bareMcpOperation(operation));
       }
       return {};
     }

@@ -4,7 +4,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 
 ## Environment
 
-- Turquoise-halo: custom immutable Fedora 44 image managed with BlueBuild.
+- Turquoise-halo: custom immutable Fedora 45 image managed with BlueBuild.
 - Hardware: HP ZBook Ultra G1a 14", Ryzen AI MAX+ PRO 395, Radeon 8060S, 125 GiB unified RAM.
 - Desktop: Niri on Wayland, zsh, and Ghostty.
 - Main tools include Zed, Yazi, Zen Browser, Obsidian, Dropbox, Zotero, Stata, MPD, and rmpc.
