@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Manage the Halogen Qwen3.8-Flash-Next server beside Lemonade.
-# Supports both native W4B (.hgn) and Unsloth UD-IQ4_XS (GGUF) weights.
+# Manage the Halogen server beside Lemonade: Qwen3.8-Flash-Next (native HT43
+# .hgn or Unsloth GGUF weights) and Qwen4-35B-A3B (native 5-bit .hgn).
 # Keeps its OpenAI-compatible API on loopback and never downloads weights implicitly.
 # Manual-only lifecycle: no boot start or automatic crash restart.
 set -euo pipefail
@@ -9,11 +9,14 @@ HALOGEN_CONTAINER=${HALOGEN_CONTAINER:-halogen}
 HALOGEN_IMAGE=${HALOGEN_IMAGE:-ghcr.io/peonist-ai/halogen-flash-server:latest}
 HALOGEN_API_PORT=${HALOGEN_API_PORT:-8731}
 HALOGEN_API=${HALOGEN_API:-http://127.0.0.1:${HALOGEN_API_PORT}}
-HALOGEN_MODEL_ID=${HALOGEN_MODEL_ID:-halogen-qwen3.8-flash-next}
+# Empty means the per-variant default set in start_container.
+HALOGEN_MODEL_ID=${HALOGEN_MODEL_ID:-}
 
 # Weight locations
-HALOGEN_W4B_MODELS=${HALOGEN_W4B_MODELS:-$HOME/halogen-models}
-HALOGEN_W4B_CHECKPOINT_FILE=${HALOGEN_W4B_CHECKPOINT_FILE:-qwen38-flash-next-w4b.hgn}
+# HT43 replaced the deprecated W4B checkpoint on 2026-12-30. The n-gram table
+# and draft head are found beside the checkpoint.
+HALOGEN_HT43_MODELS=${HALOGEN_HT43_MODELS:-$HOME/halogen-models}
+HALOGEN_HT43_CHECKPOINT_FILE=${HALOGEN_HT43_CHECKPOINT_FILE:-qwen38-flash-next-ht43.hgn}
 
 HALOGEN_IQ4_MODELS=${HALOGEN_IQ4_MODELS:-$HOME/.local/share/containers/storage/volumes/lemonade26-v108-cache/_data/qwen3.8-flash-next}
 HALOGEN_IQ4_CHECKPOINT_FILE=${HALOGEN_IQ4_CHECKPOINT_FILE:-/models/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf}
@@ -25,10 +28,14 @@ HALOGEN_Q4XL_CHECKPOINT_FILE=${HALOGEN_Q4XL_CHECKPOINT_FILE:-/models/UD-Q4_K_XL/
 HALOGEN_Q4XL_MTP_HEAD=${HALOGEN_Q4XL_MTP_HEAD:-/models/qwen38-flash-next-mtp.hgn}
 HALOGEN_Q4XL_TOKENIZER=${HALOGEN_Q4XL_TOKENIZER:-/models/tokenizer}
 
+# The n-gram table and block drafter are found beside the checkpoint.
+HALOGEN_QWEN4_MODELS=${HALOGEN_QWEN4_MODELS:-$HOME/halogen-models-qwen4}
+HALOGEN_QWEN4_CHECKPOINT_FILE=${HALOGEN_QWEN4_CHECKPOINT_FILE:-qwen4-35b-a3b-ht5.hgn}
+
 HALOGEN_FLASH_PIN_TRUNK=${HALOGEN_FLASH_PIN_TRUNK:-1}
 HALOGEN_MAX_TOK=${HALOGEN_MAX_TOK:-}
 HALOGEN_PREFILL_CHUNK=${HALOGEN_PREFILL_CHUNK:-}
-HALOGEN_KV_POOL_POSITIONS=${HALOGEN_KV_POOL_POSITIONS:-262144}
+HALOGEN_KV_POOL_POSITIONS=${HALOGEN_KV_POOL_POSITIONS:-}  # empty: per-variant default
 HALOGEN_MAX_TOKENS_DEFAULT=${HALOGEN_MAX_TOKENS_DEFAULT:-8192}
 HALOGEN_MAX_TOKENS_CAP=${HALOGEN_MAX_TOKENS_CAP:-65536}
 
@@ -43,35 +50,36 @@ HALOGEN_WAIT_TIMEOUT_S=${HALOGEN_WAIT_TIMEOUT_S:-120}
 usage() {
   cat <<'EOF'
 Usage:
-  halogen start [w4b|iq4|q4xl] [on|off] [8k|16k|32k]   Start existing image and model (prompts gum menu if interactive)
-  halogen ensure [w4b|iq4|q4xl] [on|off] [8k|16k|32k]  Start it if needed and wait for /health to report ready
+  halogen start [ht43|iq4|q4xl|qwen4] [on|off] [8k|16k|32k]   Start existing image and model (prompts gum menu if interactive)
+  halogen ensure [ht43|iq4|q4xl|qwen4] [on|off] [8k|16k|32k]  Start it if needed and wait for /health to report ready
   halogen status                          Print the server health document, variant, or container state
   halogen stop                            Stop the container without removing it
   halogen logs                            Show container logs (extra arguments go to podman logs)
 
 Variants:
-  w4b, native   Peonist Native W4B weights (~118 GiB .hgn, 8-bit o_proj, faster decode)
+  ht43, native  Peonist native HT43 weights (~54 GiB held, least memory, faster decode)
   iq4, gguf     Unsloth UD-IQ4_XS GGUF weights (~94 GB, 8-bit trunk, +2% PPL)
   q4xl, q4_k    Unsloth UD-Q4_K_XL GGUF weights (~104 GB, 4/5-bit K-quant, max accuracy)
+  qwen4, ht5    Qwen4-35B-A3B native 5-bit weights (~23 GB, small and fast)
 
 Vision:
   off           Text-only (default)
-  on            Vision sidecar (0.84 GiB /models/qwen38-flash-next-vision.hgn)
+  on            Vision sidecar (0.84 GiB, beside the weights)
 
-Max Tokens (Arena):
+Max Tokens (Arena; qwen4 defaults to 32k without asking):
   8k, 8192      8.4 GiB arena (default/safe on 125 GiB unified RAM)
   16k, 16384    12.5 GiB arena (+4.1 GiB RAM, +9% prefill throughput)
   32k, 32768    21.3 GiB arena (upstream default, high OOM risk with GGUFs)
 
 Environment:
-  HALOGEN_VARIANT      Default weight variant (w4b, iq4, or q4xl)
+  HALOGEN_VARIANT      Default weight variant (ht43, iq4, q4xl, or qwen4)
   HALOGEN_VISION       Default vision tower state: off (default) or on
   HALOGEN_MAX_TOK      Prefill arena size: 8192 (default), 16384, or 32768
   HALOGEN_IMAGE        Image reference (default: ghcr.io/peonist-ai/halogen-flash-server:latest)
   HALOGEN_API_PORT     Loopback API port (default: 8731)
   HALOGEN_FLASH_PIN_TRUNK  Lock weights in RAM (default: 1)
   HALOGEN_PREFILL_CHUNK  Prefill call width; defaults to MAX_TOK
-  HALOGEN_KV_POOL_POSITIONS  Shared KV pool positions (default: 262144)
+  HALOGEN_KV_POOL_POSITIONS  Shared KV pool positions (default: 262144; qwen4: 524288)
   HALOGEN_MAX_TOKENS_DEFAULT  Default request budget (default: 8192)
   HALOGEN_MAX_TOKENS_CAP  Maximum request budget (default: 65536)
   HALOGEN_API          Health URL (default: http://127.0.0.1:<port>)
@@ -217,10 +225,11 @@ if value.get("status") == "error" and "not found" not in json.dumps(value).lower
 }
 
 menu_variant() {
-  gum choose --header "halogen · select weights" --height 3 --selected "w4b    Native W4B (.hgn, faster decode)" \
-    "w4b     Native W4B (.hgn, faster decode)" \
+  gum choose --header "halogen · select weights" --height 4 --selected "ht43    Native HT43 (.hgn, faster decode)" \
+    "ht43    Native HT43 (.hgn, faster decode)" \
     "iq4     Unsloth UD-IQ4_XS (GGUF, +2% PPL)" \
-    "q4xl    Unsloth UD-Q4_K_XL (GGUF, max accuracy)"
+    "q4xl    Unsloth UD-Q4_K_XL (GGUF, max accuracy)" \
+    "qwen4   Qwen4-35B-A3B HT5 (.hgn, small and fast)"
 }
 
 resolve_variant() {
@@ -231,14 +240,16 @@ resolve_variant() {
       choice=$(menu_variant) || exit 1
       v="${choice%%[ ]*}"
     else
-      v="w4b"
+      v="ht43"
     fi
   fi
   case "$v" in
-    w4b|native|hgn|default) echo "w4b" ;;
+    ht43|native|hgn|default) echo "ht43" ;;
+    w4b) die "w4b is deprecated and was replaced by ht43" ;;
     iq4|ud-iq4-xs|gguf) echo "iq4" ;;
     q4xl|q4|q4_k|q4k|ud-q4_k_xl|ud-q4-k-xl) echo "q4xl" ;;
-    *) die "unrecognized weight variant: $v (expected 'w4b', 'iq4', or 'q4xl')" ;;
+    qwen4|ht5|qwen4-35b|qwen4-35b-a3b) echo "qwen4" ;;
+    *) die "unrecognized weight variant: $v (expected 'ht43', 'iq4', 'q4xl', or 'qwen4')" ;;
   esac
 }
 
@@ -312,8 +323,12 @@ current_container_variant() {
     printf 'q4xl\n'
   elif [[ "$ckpt" == *UD-IQ4_XS* ]]; then
     printf 'iq4\n'
+  elif [[ "$ckpt" == *qwen4-35b* ]]; then
+    printf 'qwen4\n'
+  elif [[ "$ckpt" == *ht43* ]]; then
+    printf 'ht43\n'
   elif [[ -n "$ckpt" ]]; then
-    printf 'w4b\n'
+    printf 'unknown\n'
   else
     printf ''
   fi
@@ -356,7 +371,20 @@ start_container() {
   local desired_var desired_vis desired_max_tok
   desired_var=$(resolve_variant "${1:-}") || return $?
   desired_vis=$(resolve_vision "${2:-}") || return $?
-  desired_max_tok=$(resolve_max_tok "${3:-}") || return $?
+  # Qwen4 leaves plenty of memory free, so it takes upstream's 32k arena unasked.
+  local max_tok_request="${3:-${HALOGEN_MAX_TOK:-}}"
+  [[ -z "$max_tok_request" && "$desired_var" == "qwen4" ]] && max_tok_request=32k
+  desired_max_tok=$(resolve_max_tok "$max_tok_request") || return $?
+
+  local model_id=halogen-qwen3.8-flash-next kv_pool=262144
+  local vision_name=qwen38-flash-next-vision.hgn
+  if [[ "$desired_var" == "qwen4" ]]; then
+    model_id=halogen-qwen4-35b-a3b
+    kv_pool=524288
+    vision_name=qwen4-35b-a3b-vision.hgn
+  fi
+  model_id=${HALOGEN_MODEL_ID:-$model_id}
+  kv_pool=${HALOGEN_KV_POOL_POSITIONS:-$kv_pool}
 
   local state cur_var cur_vis cur_max_tok
   state=$(container_state)
@@ -415,11 +443,11 @@ start_container() {
         --label "halogen.vision=${desired_vis}"
         --label "halogen.max_tok=${desired_max_tok}"
         --env "HALOGEN_API_PORT=${HALOGEN_API_PORT}"
-        --env "HALOGEN_MODEL_ID=${HALOGEN_MODEL_ID}"
+        --env "HALOGEN_MODEL_ID=${model_id}"
         --env "HALOGEN_FLASH_PIN_TRUNK=${HALOGEN_FLASH_PIN_TRUNK}"
         --env "HALOGEN_MAX_TOK=${desired_max_tok}"
         --env "HALOGEN_PREFILL_CHUNK=${prefill_chunk}"
-        --env "HALOGEN_KV_POOL_POSITIONS=${HALOGEN_KV_POOL_POSITIONS}"
+        --env "HALOGEN_KV_POOL_POSITIONS=${kv_pool}"
         --env "HALOGEN_MAX_TOKENS_DEFAULT=${HALOGEN_MAX_TOKENS_DEFAULT}"
         --env "HALOGEN_MAX_TOKENS_CAP=${HALOGEN_MAX_TOKENS_CAP}"
         --env "HALOGEN_TEMPERATURE=${HALOGEN_TEMPERATURE:-1.0}"
@@ -433,18 +461,29 @@ start_container() {
       )
 
       local dir
-      if [[ "$desired_var" == "w4b" ]]; then
-        dir="$HALOGEN_W4B_MODELS"
+      if [[ "$desired_var" == "ht43" ]]; then
+        dir="$HALOGEN_HT43_MODELS"
         [[ -d "$dir" ]] || die "models directory does not exist: $dir"
-        local checkpoint="$dir/$HALOGEN_W4B_CHECKPOINT_FILE"
-        [[ -f "$checkpoint" ]] || die "checkpoint missing: $checkpoint"
-        local overlay="${checkpoint%.hgn}.overlay.hgn"
-        if [[ ! -f "$overlay" ]]; then
-          printf 'halogen: warning: quality sidecar missing: %s\n' "$overlay" >&2
-        fi
+        local ht43_file
+        for ht43_file in "$HALOGEN_HT43_CHECKPOINT_FILE" qwen38-flash-next-ngram.hgn; do
+          [[ -f "$dir/$ht43_file" ]] || die "Flash-Next file missing: $dir/$ht43_file"
+        done
         args+=(
           --volume "${dir}:/models:ro"
-          --env "HALOGEN_CHECKPOINT=/models/${HALOGEN_W4B_CHECKPOINT_FILE}"
+          --env "HALOGEN_CHECKPOINT=/models/${HALOGEN_HT43_CHECKPOINT_FILE}"
+        )
+      elif [[ "$desired_var" == "qwen4" ]]; then
+        dir="$HALOGEN_QWEN4_MODELS"
+        [[ -d "$dir" ]] || die "models directory does not exist: $dir"
+        local qwen4_file
+        for qwen4_file in "$HALOGEN_QWEN4_CHECKPOINT_FILE" qwen4-35b-a3b-ht4-ngram.hgn tokenizer/tokenizer.json; do
+          [[ -f "$dir/$qwen4_file" ]] || die "Qwen4 file missing: $dir/$qwen4_file"
+        done
+        # Qwen4's tokenizer differs from the Flash-Next one baked into the image.
+        args+=(
+          --volume "${dir}:/models:ro"
+          --volume "${dir}/tokenizer:/tokenizer:ro"
+          --env "HALOGEN_CHECKPOINT=/models/${HALOGEN_QWEN4_CHECKPOINT_FILE}"
         )
       elif [[ "$desired_var" == "q4xl" ]]; then
         dir="$HALOGEN_Q4XL_MODELS"
@@ -475,10 +514,10 @@ start_container() {
       fi
 
       if [[ "$desired_vis" == "on" ]]; then
-        local vision_file="$dir/qwen38-flash-next-vision.hgn"
+        local vision_file="$dir/$vision_name"
         [[ -f "$vision_file" ]] || die "vision sidecar missing: $vision_file"
         args+=(
-          --env "HALOGEN_VISION_TOWER=/models/qwen38-flash-next-vision.hgn"
+          --env "HALOGEN_VISION_TOWER=/models/${vision_name}"
         )
       fi
 

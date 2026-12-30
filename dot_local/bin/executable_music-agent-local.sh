@@ -30,9 +30,10 @@ model_id=$("$MODEL_PICKER") || exit 1
 # No cloud model is a fallback.
 case "$model_id" in
   halogen/*)
-    hal_variant=w4b
+    hal_variant=ht43
     [[ "$model_id" == *iq4* ]] && hal_variant=iq4
     [[ "$model_id" == *q4xl* ]] && hal_variant=q4xl
+    [[ "$model_id" == *qwen4* ]] && hal_variant=qwen4
     "$HALOGEN" ensure "$hal_variant"
     model_flag="$model_id"
     ;;

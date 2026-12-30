@@ -23,9 +23,10 @@ is_valid_model() {
   case "$1" in
     UD-Q4_K_XL|UD-IQ4_XS|\
     halogen/halogen-qwen3.8-flash-next|\
-    halogen/halogen-qwen3.8-flash-next-w4b|\
+    halogen/halogen-qwen3.8-flash-next-ht43|\
     halogen/halogen-qwen3.8-flash-next-iq4|\
-    halogen/halogen-qwen3.8-flash-next-q4xl)
+    halogen/halogen-qwen3.8-flash-next-q4xl|\
+    halogen/halogen-qwen4-35b-a3b)
       return 0
       ;;
     *)
@@ -60,14 +61,15 @@ export GUM_CHOOSE_HEADER_FOREGROUND="#DA9E8A"
 
 # Row registry: key | base model | quant | engine | ID, grouped by engine.
 _registry=(
-  "halogen-w4b|Halogen Flash-Next|W4B|halogen|halogen/halogen-qwen3.8-flash-next-w4b"
+  "halogen-qwen4|Qwen4 35B-A3B|HT5 (5-bit)|halogen|halogen/halogen-qwen4-35b-a3b"
+  "halogen-ht43|Halogen Flash-Next|HT43|halogen|halogen/halogen-qwen3.8-flash-next-ht43"
   "halogen-iq4|Halogen Flash-Next|UD-IQ4_XS|halogen|halogen/halogen-qwen3.8-flash-next-iq4"
   "halogen-q4xl|Halogen Flash-Next|UD-Q4_K_XL|halogen|halogen/halogen-qwen3.8-flash-next-q4xl"
   "flash38-next|Qwen3.8 Flash-Next|UD-Q4_K_XL|halo-vulkan|UD-Q4_K_XL"
   "flash38-iq4|Qwen3.8 Flash-Next|UD-IQ4_XS|halo-vulkan|UD-IQ4_XS"
 )
 
-W_KEY=15 W_MODEL=18 W_QUANT=10
+W_KEY=15 W_MODEL=18 W_QUANT=11
 rows=()
 ids=()
 for entry in "${_registry[@]}"; do

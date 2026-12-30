@@ -489,8 +489,8 @@
       },
       "models": [
         {
-          "id": "halogen-qwen3.8-flash-next-w4b",
-          "name": "Halogen | Qwen3.8 Flash Next (W4B Native)",
+          "id": "halogen-qwen4-35b-a3b",
+          "name": "Halogen | Qwen4 35B-A3B (HT5 5-bit)",
           "reasoning": true,
           "input": [
             "text",
@@ -506,6 +506,34 @@
             "presence_penalty": 0.0
           },
           "thinkingLevelMap": {
+            "off": "off",
+            "minimal": "low",
+            "low": "low",
+            "medium": "high",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "xhigh"
+          }
+        },
+        {
+          "id": "halogen-qwen3.8-flash-next-ht43",
+          "name": "Halogen | Qwen3.8 Flash Next (HT43 Native)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 65536,
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "presence_penalty": 0.0
+          },
+          "thinkingLevelMap": {
+            "off": "none",
             "minimal": "minimal",
             "low": "low",
             "medium": "medium",
@@ -532,6 +560,7 @@
             "presence_penalty": 0.0
           },
           "thinkingLevelMap": {
+            "off": "none",
             "minimal": "minimal",
             "low": "low",
             "medium": "medium",
@@ -558,6 +587,7 @@
             "presence_penalty": 0.0
           },
           "thinkingLevelMap": {
+            "off": "none",
             "minimal": "minimal",
             "low": "low",
             "medium": "medium",
@@ -584,6 +614,7 @@
             "presence_penalty": 0.0
           },
           "thinkingLevelMap": {
+            "off": "none",
             "minimal": "minimal",
             "low": "low",
             "medium": "medium",
