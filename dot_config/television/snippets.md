@@ -72,6 +72,8 @@
 - AI: Halogen ensure (wait for health) | halogen ensure
 - AI: Halogen load Qwen4-35B (small, fast) | halogen ensure qwen4
 - AI: Halogen load Flash-Next HT43 | halogen ensure ht43
+- AI: Halogen load NemoChonk Nano (smartest) | halogen ensure nemo
+- AI: Halogen load Flash-Next full size | halogen ensure q4xl
 - AI: Halogen stop | halogen stop
 
 - AI: Embedder/reranker status (load on demand) | systemctl --user status lemonade-embed-proxy.service

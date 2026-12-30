@@ -887,7 +887,7 @@ _pi_model_thinking() {
 _pi_cloud_model_scope() {
   local scope='openrouter-us/!(deepseek)/**:max,openrouter-us/deepseek/deepseek-v4.1-flash-1017:max,openrouter-ds/**:max,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max'
   if _halogen_healthy; then
-    scope+=',halogen/halogen-qwen3.8-flash-next-ht43,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen4-35b-a3b,halogen/halogen-qwen3.8-flash-next'
+    scope+=',halogen/halogen-qwen3.8-flash-next-ht43,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen4-35b-a3b,halogen/halogen-nemochonk-nano,halogen/halogen-qwen3.8-flash-next'
   fi
   print -r -- "$scope"
 }
@@ -927,6 +927,7 @@ pi() {
       [[ "$model_id" == *iq4* ]] && hal_variant="iq4"
       [[ "$model_id" == *q4xl* ]] && hal_variant="q4xl"
       [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
+      [[ "$model_id" == *nemochonk* ]] && hal_variant="nemo"
       command halogen ensure "$hal_variant" || return 1
       pi_model_id="$model_id"
       model_flag="$pi_model_id"
@@ -1069,6 +1070,7 @@ beta() {
       [[ "$model_id" == *iq4* ]] && hal_variant="iq4"
       [[ "$model_id" == *q4xl* ]] && hal_variant="q4xl"
       [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
+      [[ "$model_id" == *nemochonk* ]] && hal_variant="nemo"
       command halogen ensure "$hal_variant" || return 1
       pi_model_id="$model_id"
       model_flag="$pi_model_id"

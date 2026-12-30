@@ -34,6 +34,7 @@ case "$model_id" in
     [[ "$model_id" == *iq4* ]] && hal_variant=iq4
     [[ "$model_id" == *q4xl* ]] && hal_variant=q4xl
     [[ "$model_id" == *qwen4* ]] && hal_variant=qwen4
+    [[ "$model_id" == *nemochonk* ]] && hal_variant=nemo
     "$HALOGEN" ensure "$hal_variant"
     model_flag="$model_id"
     ;;

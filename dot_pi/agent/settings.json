@@ -3,6 +3,7 @@
   "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
   "defaultThinkingLevel": "medium",
   "modelThinkingLevels": {
+    "halogen/halogen-nemochonk-nano": "max",
     "halogen/halogen-qwen4-35b-a3b": "xhigh",
     "halogen/halogen-qwen3.8-flash-next-ht43": "xhigh",
     "halogen/halogen-qwen3.8-flash-next-iq4": "xhigh",

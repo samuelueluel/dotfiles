@@ -26,7 +26,8 @@ is_valid_model() {
     halogen/halogen-qwen3.8-flash-next-ht43|\
     halogen/halogen-qwen3.8-flash-next-iq4|\
     halogen/halogen-qwen3.8-flash-next-q4xl|\
-    halogen/halogen-qwen4-35b-a3b)
+    halogen/halogen-qwen4-35b-a3b|\
+    halogen/halogen-nemochonk-nano)
       return 0
       ;;
     *)
@@ -61,6 +62,7 @@ export GUM_CHOOSE_HEADER_FOREGROUND="#DA9E8A"
 
 # Row registry: key | base model | quant | engine | ID, grouped by engine.
 _registry=(
+  "halogen-nemo|NemoChonk Nano 95B|MXFP4|halogen|halogen/halogen-nemochonk-nano"
   "halogen-qwen4|Qwen4 35B-A3B|HT5 (5-bit)|halogen|halogen/halogen-qwen4-35b-a3b"
   "halogen-ht43|Halogen Flash-Next|HT43|halogen|halogen/halogen-qwen3.8-flash-next-ht43"
   "halogen-iq4|Halogen Flash-Next|UD-IQ4_XS|halogen|halogen/halogen-qwen3.8-flash-next-iq4"

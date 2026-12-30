@@ -549,6 +549,31 @@
       },
       "models": [
         {
+          "id": "halogen-nemochonk-nano",
+          "name": "Halogen | NemoChonk Nano 95B-A7B (MXFP4)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 262144,
+          "maxTokens": 65536,
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 1.0,
+            "min_p": 0.005
+          },
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          }
+        },
+        {
           "id": "halogen-qwen4-35b-a3b",
           "name": "Halogen | Qwen4 35B-A3B (HT5 5-bit)",
           "reasoning": true,
