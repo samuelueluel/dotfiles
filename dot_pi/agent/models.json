@@ -26,6 +26,34 @@
           }
         },
         {
+          "id": "deepseek/deepseek-v4.1-flash-1017",
+          "name": "DeepSeek V4.1 Flash 1017 (US)",
+          "reasoning": true,
+          "input": [
+            "text",
+            "image"
+          ],
+          "contextWindow": 400000,
+          "maxTokens": 262144,
+          "samplingParams": {
+            "temperature": 1.0,
+            "top_p": 1.0
+          },
+          "compat": {
+            "supportsDeveloperRole": false,
+            "thinkingFormat": "openrouter",
+            "requiresReasoningContentOnAssistantMessages": true
+          },
+          "thinkingLevelMap": {
+            "minimal": null,
+            "low": "low",
+            "medium": null,
+            "high": "high",
+            "xhigh": null,
+            "max": "max"
+          }
+        },
+        {
           "id": "deepseek/deepseek-v4.1-flash",
           "name": "DeepSeek V4.1 Flash (US)",
           "reasoning": true,
@@ -147,8 +175,8 @@
       "apiKey": "$OPENROUTER_API_KEY_DS",
       "models": [
         {
-          "id": "deepseek/deepseek-v4.1-flash",
-          "name": "DeepSeek V4.1 Flash (CN)",
+          "id": "deepseek/deepseek-v4.1-flash-1017",
+          "name": "DeepSeek V4.1 Flash 1017 (CN)",
           "reasoning": true,
           "input": [
             "text",
@@ -158,7 +186,7 @@
           "maxTokens": 262144,
           "samplingParams": {
             "temperature": 1.0,
-            "top_p": 0.95
+            "top_p": 1.0
           },
           "compat": {
             "supportsDeveloperRole": false,
@@ -229,18 +257,18 @@
       "apiKey": "$OPENROUTER_API_KEY_US",
       "models": [
         {
-          "id": "deepseek/deepseek-v4.1-flash",
-          "name": "DeepSeek V4.1 Flash (US / Max Context)",
+          "id": "deepseek/deepseek-v4.1-flash-1017",
+          "name": "DeepSeek V4.1 Flash 1017 (US / Max Context)",
           "reasoning": true,
           "input": [
             "text",
             "image"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 384000,
+          "maxTokens": 393216,
           "samplingParams": {
             "temperature": 1.0,
-            "top_p": 0.95
+            "top_p": 1.0
           },
           "compat": {
             "supportsDeveloperRole": false,
@@ -350,18 +378,18 @@
       "apiKey": "$OPENROUTER_API_KEY_DS",
       "models": [
         {
-          "id": "deepseek/deepseek-v4.1-flash",
-          "name": "DeepSeek V4.1 Flash (CN / Max Context)",
+          "id": "deepseek/deepseek-v4.1-flash-1017",
+          "name": "DeepSeek V4.1 Flash 1017 (CN / Max Context)",
           "reasoning": true,
           "input": [
             "text",
             "image"
           ],
           "contextWindow": 1048576,
-          "maxTokens": 384000,
+          "maxTokens": 393216,
           "samplingParams": {
             "temperature": 1.0,
-            "top_p": 0.95
+            "top_p": 1.0
           },
           "compat": {
             "supportsDeveloperRole": false,

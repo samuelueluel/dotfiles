@@ -909,8 +909,23 @@ _strix_llama_healthy() {
   curl -fsS --max-time 2 "$api/health" >/dev/null 2>&1
 }
 
+# Resolve the thinking level recorded in a launch-time state file: the level
+# encoded in the model spec ("provider/model:level"), else the configured default.
+_pi_model_thinking() {
+  local level="${1##*:}"
+  case "$level" in
+    off|minimal|low|medium|high|xhigh|max) print -r -- "$level"; return ;;
+  esac
+  if command -v jq >/dev/null 2>&1 && [[ -r "$HOME/.pi/agent/settings.json" ]]; then
+    local fallback
+    fallback=$(jq -r '.defaultThinkingLevel // empty' "$HOME/.pi/agent/settings.json" 2>/dev/null)
+    [[ -n "$fallback" ]] && { print -r -- "$fallback"; return }
+  fi
+  print -r -- default
+}
+
 _pi_cloud_model_scope() {
-  local scope='openrouter-us/**:max,openrouter-ds/**:max,openai-codex/gpt-6-!(sol*):max,openai-codex/gpt-6.1-sol:medium,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max,antigravity/gemini-3.8-flash:max,claude-bridge/claude-opus-5-5,claude-bridge/claude-opus-5-5-max,claude-bridge/claude-sonnet-5-5,claude-bridge/claude-sonnet-5-5-max,claude-bridge/claude-sonnet-5,claude-bridge/claude-sonnet-5-max'
+  local scope='openrouter-us/!(deepseek)/**:max,openrouter-us/deepseek/deepseek-v4.1-flash-1017:max,openrouter-ds/**:max,openai-codex/gpt-6-!(sol*):max,openai-codex/gpt-6.1-sol:medium,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max,antigravity/gemini-3.8-flash:max,claude-bridge/claude-opus-5-5,claude-bridge/claude-opus-5-5-max,claude-bridge/claude-sonnet-5-5,claude-bridge/claude-sonnet-5-5-max,claude-bridge/claude-sonnet-5,claude-bridge/claude-sonnet-5-max'
   if _halogen_healthy; then
     scope+=',halogen/halogen-qwen3.8-flash-next-w4b,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen3.8-flash-next'
   fi
@@ -1059,10 +1074,11 @@ pihat() {
   _pi_nonstata_skills
   _pi_theme_args
 
-  # Routing baked into models.json: openrouter-ds (CN key) = DeepSeek only,
-  # openrouter-us (US key) = everything else. Model + thinking level via /model
+  # Routing baked into models.json: openrouter-us (US key) and openrouter-ds
+  # (CN key) carry parallel entries; defaults use the US key. Switch model and thinking via /model
   # and Shift+Tab; per-model sampling via samplingParams.
-  local model_flag="${PIHAT_MODEL:-openai-codex/gpt-6.1-sol}"
+  local model_flag="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}"
+  local _thinking="$(_pi_model_thinking "$model_flag")"
   # Expose Halogen only while its engine-aware /health endpoint is ready.
   local model_scope="$(_pi_cloud_model_scope)"
 
@@ -1078,7 +1094,7 @@ pihat() {
 
   case "${go%%[ ]*}" in
     no)
-      printf 'type=%s\nmodel=%s\nthinking=max\ncwd=%s\nsandbox=unsandboxed\n' "$launcher" "$model_flag" "${PWD##*/}" > "$_state_file"
+      printf 'type=%s\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=unsandboxed\n' "$launcher" "$model_flag" "$_thinking" "${PWD##*/}" > "$_state_file"
       printf '\033]2;π̂ - %s\007' "${PWD##*/}"
       { command pi --tui-mode fullscreen "${_PI_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$mcp_config" --model "$model_flag" --models "$model_scope" "$@" } \
         always { rm -f "$_state_file"; unset PI_STATE_FILE; printf '\a' > /dev/tty }
@@ -1099,7 +1115,7 @@ pihat() {
         echo "Error: level 3 requires a file path, not a directory."; return 1
       fi
 
-      printf 'type=%s\nmodel=%s\nthinking=max\ncwd=%s\nsandbox=sandboxed %s\n' "$launcher" "$model_flag" "${abs_target##*/}" "$level" > "$_state_file"
+      printf 'type=%s\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=sandboxed %s\n' "$launcher" "$model_flag" "$_thinking" "${abs_target##*/}" "$level" > "$_state_file"
       printf '\033]2;π̂ - %s\007' "${abs_target##*/}"
       { pi-safe-${level} "${abs_target}" --tui-mode fullscreen "${_PI_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$mcp_config" --model "$model_flag" --models "$model_scope" "${@:2}" } \
         always { rm -f "$_state_file"; unset PI_STATE_FILE; printf '\a' > /dev/tty }
@@ -1112,7 +1128,7 @@ pihat() {
 cf() {
   local -x PI_MCP_CONFIG_MODE=exclusive  # cf never merges project/shared MCP overrides
   local _PI_CLOUDFLARE_PROFILE=1
-  local PIHAT_MODEL="${CF_MODEL:-${PIHAT_MODEL:-openai-codex/gpt-6.1-sol}}"
+  local PIHAT_MODEL="${CF_MODEL:-${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}}"
   pihat "$@"
 }
 
@@ -1158,6 +1174,7 @@ beta() {
       model_flag="local/$pi_model_id"
       ;;
   esac
+  local _thinking="$(_pi_model_thinking "$model_flag")"
 
   local level
   level=$(gum choose --header "beta · isolation level" \
@@ -1169,7 +1186,7 @@ beta() {
   mkdir -p "$_state_dir"
   local _state_file="$_state_dir/$$.state"
   export PI_STATE_FILE="$_state_file"
-  printf 'type=beta\nmodel=%s\nthinking=max\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "${abs_target##*/}" "$level" > "$_state_file"
+  printf 'type=beta\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "$_thinking" "${abs_target##*/}" "$level" > "$_state_file"
 
   printf '\033]2;β - %s\007' "${abs_target##*/}"
   { pi-safe-stata-${level} "${abs_target}" --tui-mode fullscreen "${_PI_STATA_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$HOME/.pi/agent/mcp-beta.json" --model "$model_flag" --models "$model_scope" --append-system-prompt "$HOME/.pi/agent/APPEND_SYSTEM.md" --append-system-prompt "$HOME/.pi/agent/APPEND_SYSTEM_BETA.md" "${@:2}" } \
@@ -1182,10 +1199,11 @@ betahat() {
   _pi_stata_skills
   _pi_theme_args
 
-  # Routing baked into models.json: openrouter-ds (CN key) = DeepSeek only,
-  # openrouter-us (US key) = everything else. Model + thinking level via /model
+  # Routing baked into models.json: openrouter-us (US key) and openrouter-ds
+  # (CN key) carry parallel entries; defaults use the US key. Switch model and thinking via /model
   # and Shift+Tab; per-model sampling via samplingParams.
-  local model_flag="${BETAHAT_MODEL:-openai-codex/gpt-6.1-sol}"
+  local model_flag="${BETAHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}"
+  local _thinking="$(_pi_model_thinking "$model_flag")"
   # Expose Halogen only while its engine-aware /health endpoint is ready.
   local model_scope="$(_pi_cloud_model_scope)"
 
@@ -1203,7 +1221,7 @@ betahat() {
   mkdir -p "$_state_dir"
   local _state_file="$_state_dir/$$.state"
   export PI_STATE_FILE="$_state_file"
-  printf 'type=betahat\nmodel=%s\nthinking=max\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "${abs_target##*/}" "$level" > "$_state_file"
+  printf 'type=betahat\nmodel=%s\nthinking=%s\ncwd=%s\nsandbox=sandboxed %s\n' "$model_flag" "$_thinking" "${abs_target##*/}" "$level" > "$_state_file"
   printf '\033]2;β̂ - %s\007' "${abs_target##*/}"
   { pi-safe-stata-${level} "${abs_target}" --tui-mode fullscreen "${_PI_STATA_SKILL_ARGS[@]}" "${_PI_THEME_ARGS[@]}" --mcp-config "$HOME/.pi/agent/mcp-beta.json" --model "$model_flag" --models "$model_scope" --append-system-prompt "$HOME/.pi/agent/APPEND_SYSTEM.md" --append-system-prompt "$HOME/.pi/agent/APPEND_SYSTEM_BETA.md" "${@:2}" } \
     always { rm -f "$_state_file"; unset PI_STATE_FILE; printf '\a' > /dev/tty }
@@ -1234,6 +1252,14 @@ claude-fam() {
 # To bring it into a running session, quit and run: claude-zotero --resume <id>
 claude-zotero() {
   claude --plugin-dir "$HOME/.claude/local-plugins/zotero" "$@"
+}
+
+# claude-map = claude + the CalTopo skill (~/.claude/local-plugins/caltopo),
+# which reads and writes CalTopo maps through ~/maps (caltopo_python helpers and
+# credential). Plain claude carries no CalTopo context.
+# To bring it into a running session, quit and run: claude-map --resume <id>
+claude-map() {
+  claude --plugin-dir "$HOME/.claude/local-plugins/caltopo" "$@"
 }
 
 # claude-beta = Claude Code + Zotero suite + Stata MCP/skills + research prompt

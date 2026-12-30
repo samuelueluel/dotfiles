@@ -1,6 +1,6 @@
 {
-  "scribeModelKey": "openai-codex/gpt-6-luna",
-  "scribeEffort": "xhigh",
+  "scribeModelKey": "openrouter-us/deepseek/deepseek-v4.1-flash",
+  "scribeEffort": "max",
   "protocolMode": "both",
   "maxSkillToolRounds": 2,
   "systemPromptFile": "advisor-prompt.txt",

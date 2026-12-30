@@ -176,14 +176,13 @@ gi.require_version("Gtk4LayerShell", "1.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell, Pango, PangoCairo
-import cairo
 
 # --- Configuration ---
 # Layout
 MINIMAP_WIDTH = (
     0.55  # default width as a fraction of monitor width (expands if content needs more)
 )
-ICON_SIZE = 43  # px, main app icon size
+ICON_SIZE = 48  # px, main app icon size
 MINI_ICON_SIZE = 20  # px, other windows in the column's right-side strip
 MINI_TILE_PAD = 3  # px, padding inside miniature tiles
 MINI_CELL_PAD = 2  # px, margin around miniature tiles
@@ -217,21 +216,22 @@ FOCUS_FILL_COLOR = ("#DA9E8A", 1.00)  # focused window background fill (turquois
 INACTIVE_FILL_COLOR = ("#6E3840", 1.00)  # non-focused window fill (chimayo red)
 NORMAL_COLOR = ("#595966", 1.00)  # reserved / unused
 BG_COLOR = ("#000000", 1.00)  # outer panel background, old #1F1F26
-WS_BG_COLOR = ("#2E2E38", 1.00)  # workspace background
 OUTER_BORDER_COLOR = ("#504858", 1.00)  # outer panel border
-COLUMN_COLOR = ("#6E3840", 1.00)  # non-spine column background (chimayo red)
-SPINE_COLOR = ("#6E3840", 1.00)  # spine column background (chimayo red)
 WS_RING_COLOR = ("#DA9E8A", 1.00)  # focused-workspace ring (turquoise)
-SPINE_LINE_COLOR = ("#96E050", 1.00)  # faint vertical accent through the spine column
 TAG_DOT_COLOR = ("#96E050", 1.00)  # color of dots / dots with numbers on window tiles (chamisa)
 TILE_OUTLINE_WIDTH = 2  # px, gypsum outline thickness
 TILE_OUTLINE_COLOR = ("#E2D8D0", 1.00)  # tile outline ring (gypsum)
+FOCUS_GLOW_COLOR = ("#1AAAD4", 1.00)  # outer glow around the focused tile (turquoise)
+FOCUS_GLOW_BLUR = 22  # px, focused-tile glow blur radius
+FOCUS_GLOW_SPREAD = 10  # px, focused-tile glow spread
+UNFOCUSED_GLOW_COLOR = ("#000000", 0.85)  # soft black glow around non-focused tiles
+UNFOCUSED_GLOW_BLUR = 14  # px, non-focused-tile glow blur radius
+UNFOCUSED_GLOW_SPREAD = 4  # px, non-focused-tile glow spread
 
 # Timing
 FADE_MS = 50  # fade-in/out duration in ms (quick to stay unobtrusive)
 FADE_STEP_MS = 8  # animation tick interval (~120fps target, GTK caps to vsync)
 HOVER_DELAY_MS = 120  # delay before showing hover label, so fast sweeps don't flash it
-SPINE_LINE_WIDTH = 3  # px, vertical accent line width
 
 
 def _c(color):
@@ -251,13 +251,6 @@ TILE_SHADOW = (
     "0 0 5px 1px rgb(0, 0, 0), "
     f"0 0 0 {TILE_OUTLINE_WIDTH + 2}px rgb(0, 0, 0), "
     f"0 0 0 {TILE_OUTLINE_WIDTH}px {_c(TILE_OUTLINE_COLOR)}"
-)
-STACKED_TILE_SHADOW = (
-    "0 7px 13px 2px rgba(0, 0, 0, 0.94), "
-    "0 3px 6px 1px rgba(0, 0, 0, 1.0), "
-    "0 0 4px 1px rgb(0, 0, 0), "
-    "0 0 0 3.5px rgb(0, 0, 0), "
-    f"0 0 0 2px {_c(TILE_OUTLINE_COLOR)}"
 )
 
 
@@ -358,36 +351,6 @@ def detect_agent_info(
     return (default_label, default_color, False, has_hat)
 
 
-def draw_spine_line(area, cr, width, height, tag_badges):
-    """Keep the spine over tile faces, but never paint over a dot or number."""
-    cr.save()
-    cr.rectangle(0, 0, width, height)
-    cr.clip()
-    cr.rectangle(0, 0, width, height)
-    for badge in tag_badges:
-        ok, bounds = badge.compute_bounds(area)
-        if not ok or bounds.get_x() >= width or bounds.get_x() + bounds.get_width() <= 0:
-            continue
-        cr.new_sub_path()
-        cr.arc(
-            bounds.get_x() + bounds.get_width() / 2,
-            bounds.get_y() + bounds.get_height() / 2,
-            min(bounds.get_width(), bounds.get_height()) / 2,
-            0, 6.283185307179586,
-        )
-    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
-    cr.clip()
-
-    hex_color, alpha = SPINE_LINE_COLOR
-    rgb = tuple(int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5))
-    gradient = cairo.LinearGradient(0, 0, 0, height)
-    for offset, opacity in ((0, 0), (0.15, alpha), (0.85, alpha), (1, 0)):
-        gradient.add_color_stop_rgba(offset, *rgb, opacity)
-    cr.set_source(gradient)
-    cr.paint()
-    cr.restore()
-
-
 def column_display_tiles(tiles):
     """Main tile first (focused, then most recently focused); strip in tile order."""
     def recency(tile):
@@ -420,10 +383,7 @@ def parse_state(workspaces_raw, windows_raw, focused_output=None, focus_order=No
             "columns": defaultdict(list),
         }
 
-    # Index windows by id for active-window lookups
-    win_by_id = {}
     for win in windows_raw:
-        win_by_id[win["id"]] = win
         ws_id = win.get("workspace_id")
         if ws_id is None or ws_id not in ws_by_id:
             continue
@@ -448,40 +408,6 @@ def parse_state(workspaces_raw, windows_raw, focused_output=None, focus_order=No
     for ws in ws_by_id.values():
         for col_idx in ws["columns"]:
             ws["columns"][col_idx].sort(key=lambda w: w["tile_idx"])
-
-    # Compute each workspace's active column position (0-based index among
-    # its sorted columns). This is the column that Niri will focus when you
-    # switch to that workspace.
-    for ws in ws_by_id.values():
-        active_col_pos = 0  # default: leftmost
-        sorted_col_indices = sorted(ws["columns"].keys())
-
-        # Prefer the focused window's column over active_window_id. The
-        # is_focused flag is updated immediately by WindowFocusChanged, but
-        # active_window_id only catches up on the subsequent
-        # WorkspaceActiveWindowChanged. Using is_focused avoids a render where
-        # the focus ring and the spine point to different columns.
-        focused_col_idx = None
-        for col_idx, tiles in ws["columns"].items():
-            for tile in tiles:
-                if tile["is_focused"]:
-                    focused_col_idx = col_idx
-                    break
-            if focused_col_idx is not None:
-                break
-
-        if focused_col_idx is not None and focused_col_idx in sorted_col_indices:
-            active_col_pos = sorted_col_indices.index(focused_col_idx)
-        else:
-            awid = ws["active_window_id"]
-            if awid and awid in win_by_id:
-                pos = win_by_id[awid]["layout"].get("pos_in_scrolling_layout")
-                if pos:
-                    target_col_idx = pos[0]
-                    if target_col_idx in sorted_col_indices:
-                        active_col_pos = sorted_col_indices.index(target_col_idx)
-
-        ws["active_col_pos"] = active_col_pos
 
     result = sorted(ws_by_id.values(), key=lambda w: w["idx"])
     result = [ws for ws in result if ws["columns"]]
@@ -614,20 +540,11 @@ class MinimapWindow(Gtk.Window):
         }
         self._designated_win_ids.intersection_update(live_ids)
 
-        # Uniform cells are measured from the MAIN tiles only. Miniatures
-        # float beside their parent and never move it off the column center.
-        l_max = r_max = 0
-        for ws in workspaces:
-            acp = ws["active_col_pos"]
-            n_cols = len(ws["columns"])
-            l_max = max(l_max, acp)
-            r_max = max(r_max, n_cols - 1 - acp)
-            if ws["is_focused"]:
-                # Keep the extent stable through any focused-column position.
-                l_max = max(l_max, n_cols - 1)
-                r_max = max(r_max, n_cols - 1)
-        spine_index = max(l_max, r_max)
-        grid_width = 2 * spine_index + 1
+        # Static grid: column N of every workspace sits in grid column N, so
+        # rows never slide and Mod+W/S (grid movement in niri-nav) goes
+        # straight up or down. Uniform cells are measured from the MAIN tiles
+        # only; miniatures float beside their parent.
+        grid_width = max(len(ws["columns"]) for ws in workspaces)
 
         grid = Gtk.Grid()
         grid.set_halign(Gtk.Align.CENTER)
@@ -635,7 +552,6 @@ class MinimapWindow(Gtk.Window):
         grid.set_column_spacing(COL_SPACING)
         grid.set_column_homogeneous(True)
         grid.set_overflow(Gtk.Overflow.VISIBLE)
-        tag_badges = []
         grid_row = 0
 
         for ws_i, ws in enumerate(workspaces):
@@ -644,24 +560,12 @@ class MinimapWindow(Gtk.Window):
                 spacer.set_size_request(1, WS_SPACING)
                 grid.attach(spacer, 0, grid_row, grid_width, 1)
                 grid_row += 1
-            acp = ws["active_col_pos"]
-            start_col = spine_index - acp
 
             for i, (col_idx, tiles) in enumerate(sorted(ws["columns"].items())):
                 col_box = Gtk.Overlay()
                 col_box.set_halign(Gtk.Align.CENTER)
                 col_box.set_valign(Gtk.Align.CENTER)
                 col_box.set_overflow(Gtk.Overflow.VISIBLE)
-                if ws["is_focused"]:
-                    if i == acp:
-                        col_box.add_css_class("minimap-spine-column")
-                    else:
-                        col_box.add_css_class("minimap-column")
-                else:
-                    if i == acp:
-                        col_box.add_css_class("minimap-spine-column-unfocused")
-                    else:
-                        col_box.add_css_class("minimap-column-unfocused")
 
                 # The strip overlaps the parent's right edge slightly. It
                 # does not participate in horizontal cell measurement, so
@@ -733,7 +637,6 @@ class MinimapWindow(Gtk.Window):
                     icon.set_pixel_size(tile_icon_size)
                     icon.set_halign(Gtk.Align.CENTER)
 
-                    in_spine = i == acp
                     is_bell_alert = agent_info[2] if agent_info else False
                     if tile.get("is_urgent") or is_bell_alert:
                         tile_box.add_css_class("minimap-tile-urgent")
@@ -742,8 +645,6 @@ class MinimapWindow(Gtk.Window):
                     else:
                         if ws["is_focused"]:
                             tile_box.add_css_class("minimap-tile-workspace")
-                        elif in_spine:
-                            tile_box.add_css_class("minimap-tile-spine")
                         else:
                             tile_box.add_css_class("minimap-tile")
 
@@ -862,7 +763,6 @@ class MinimapWindow(Gtk.Window):
 
                             tri.set_draw_func(_draw_tag)
                             tile_box.add_overlay(tri)
-                            tag_badges.append(tri)
                     else:
                         tile_box.append(icon)
 
@@ -891,7 +791,7 @@ class MinimapWindow(Gtk.Window):
                         strip.append(tile_box)
                     else:
                         col_box.set_child(tile_box)
-                    self.tile_widgets[tile["id"]] = (tile_box, in_spine, ws["id"])
+                    self.tile_widgets[tile["id"]] = (tile_box, ws["id"])
 
                 if strip is not None:
                     # Anchor at the main tile's right face, using a positive
@@ -905,7 +805,7 @@ class MinimapWindow(Gtk.Window):
                     # their width inflate the uniform grid cells.
                     strip_height = strip.measure(Gtk.Orientation.VERTICAL, -1)[1]
                     col_box.set_size_request(-1, strip_height)
-                grid.attach(col_box, start_col + i, grid_row, 1, 1)
+                grid.attach(col_box, i, grid_row, 1, 1)
             grid_row += 1
 
         # Keep empty interior cells from collapsing in a single-workspace grid.
@@ -913,25 +813,7 @@ class MinimapWindow(Gtk.Window):
         spacer.set_size_request(1, 1)
         grid.attach(spacer, 0, grid_row, grid_width, 1)
 
-        # The main icons (not the parent+strip group) are centered on the spine.
-        grid_overlay = Gtk.Overlay()
-        grid_overlay.set_child(grid)
-        grid_overlay.set_overflow(Gtk.Overflow.VISIBLE)
-        spine_line = Gtk.DrawingArea()
-        spine_line.set_size_request(SPINE_LINE_WIDTH, -1)
-        spine_line.set_halign(Gtk.Align.CENTER)
-        spine_line.set_valign(Gtk.Align.FILL)
-        spine_line.set_margin_top(-60)
-        spine_line.set_margin_bottom(-60)
-        spine_line.set_draw_func(
-            lambda area, cr, width, height: draw_spine_line(
-                area, cr, width, height, tag_badges
-            )
-        )
-        spine_line.set_can_target(False)  # don't intercept clicks meant for tiles
-        grid_overlay.add_overlay(spine_line)
-
-        self.frame.append(grid_overlay)
+        self.frame.append(grid)
 
     def _on_tile_hover(self, win_id, title):
         # Cancel any pending hide — we're back on a tile.
@@ -1097,25 +979,6 @@ class MinimapWindow(Gtk.Window):
             return True
 
         self._fade_timer_id = GLib.timeout_add(FADE_STEP_MS, step)
-
-    def update_focus(self, focused_window_id, focused_ws_id):
-        """Update CSS classes to reflect the newly focused window/workspace."""
-        for win_id, (tile_box, in_spine, ws_id) in self.tile_widgets.items():
-            tile_box.remove_css_class("minimap-tile")
-            tile_box.remove_css_class("minimap-tile-spine")
-            tile_box.remove_css_class("minimap-tile-workspace")
-            tile_box.remove_css_class("minimap-tile-focused")
-
-            if win_id == focused_window_id:
-                tile_box.add_css_class("minimap-tile-focused")
-            else:
-                if ws_id == focused_ws_id:
-                    tile_box.add_css_class("minimap-tile-workspace")
-                elif in_spine:
-                    tile_box.add_css_class("minimap-tile-spine")
-                else:
-                    tile_box.add_css_class("minimap-tile")
-
 
 class EventStreamReader:
     """Reads niri event-stream in a background thread and dispatches to GTK."""
@@ -1340,8 +1203,7 @@ class MinimapApp(Gtk.Application):
             new_id = event["WindowFocusChanged"].get("id")
             # Update is_focused on every window record — niri only tells us the
             # new focused id, not which window lost focus. Without this, the
-            # old focused window stays is_focused=True and gets the gold ring
-            # alongside its workspace's spine ring.
+            # old focused window stays is_focused=True and keeps the focus ring.
             for w in self._windows.values():
                 w["is_focused"] = w["id"] == new_id
             self._focused_window_id = new_id
@@ -1426,7 +1288,7 @@ class MinimapApp(Gtk.Application):
                         ws["is_focused"] = ws["id"] == ws_id
             if focused:
                 self._focused_ws_id = ws_id
-            # Focused workspace changed — needs a rebuild, not just update_focus
+            # Focused workspace changed — rebuild to restyle rows
             self._full_rebuild()
 
         elif "WorkspaceActiveWindowChanged" in event:
@@ -1495,60 +1357,12 @@ window {{
     background-color: transparent;
 }}
 
-.minimap-workspace {{
-    background-color: {_c(WS_BG_COLOR)};
-    border-radius: 8px;
-    padding: 8px 12px;
-}}
-
-.minimap-ws-label {{
-    font-size: 13px;
-    font-weight: bold;
-    color: rgba(255, 255, 255, 0.6);
-}}
-
-.minimap-column {{
-    background-color: transparent;
-    border-radius: {TILE_BORDER_RADIUS}px;
-    padding: 0px;
-    overflow: visible;
-}}
-
-.minimap-spine-column {{
-    background-color: transparent;
-    border-radius: {TILE_BORDER_RADIUS}px;
-    padding: 0px;
-    overflow: visible;
-}}
-
-.minimap-column-unfocused {{
-    background-color: transparent;
-    border-radius: {UNFOCUSED_TILE_RADIUS};
-    padding: 0px;
-    overflow: visible;
-}}
-
-.minimap-spine-column-unfocused {{
-    background-color: transparent;
-    border-radius: {UNFOCUSED_TILE_RADIUS};
-    padding: 0px;
-    overflow: visible;
-}}
-
 .minimap-tile {{
     border: none;
     border-radius: {UNFOCUSED_TILE_RADIUS};
     padding: {TILE_PAD + BORDER_WIDTH}px;
     background-color: {_c(INACTIVE_FILL_COLOR)};
-    box-shadow: {TILE_SHADOW};
-}}
-
-.minimap-tile-spine {{
-    border: none;
-    border-radius: {UNFOCUSED_TILE_RADIUS};
-    padding: {TILE_PAD + BORDER_WIDTH}px;
-    background-color: {_c(INACTIVE_FILL_COLOR)};
-    box-shadow: {TILE_SHADOW};
+    box-shadow: 0 0 {UNFOCUSED_GLOW_BLUR}px {UNFOCUSED_GLOW_SPREAD}px {_c(UNFOCUSED_GLOW_COLOR)}, {TILE_SHADOW};
 }}
 
 .minimap-tile-workspace {{
@@ -1556,7 +1370,7 @@ window {{
     border-radius: {UNFOCUSED_TILE_RADIUS};
     padding: {TILE_PAD + BORDER_WIDTH}px;
     background-color: {_c(INACTIVE_FILL_COLOR)};
-    box-shadow: {TILE_SHADOW}, inset 0 0 0 {BORDER_WIDTH}px #DA9E8A;
+    box-shadow: 0 0 {UNFOCUSED_GLOW_BLUR}px {UNFOCUSED_GLOW_SPREAD}px {_c(UNFOCUSED_GLOW_COLOR)}, {TILE_SHADOW}, inset 0 0 0 {BORDER_WIDTH}px #DA9E8A;
 }}
 
 .minimap-tile-focused {{
@@ -1564,7 +1378,7 @@ window {{
     border-radius: {"24px" if FOCUS_RING_CIRCLE else f"{TILE_BORDER_RADIUS}px"};
     padding: {TILE_PAD + BORDER_WIDTH}px;
     background-color: {_c(INACTIVE_FILL_COLOR)};
-    box-shadow: {TILE_SHADOW}, inset 0 0 0 {BORDER_WIDTH}px {_c(FOCUS_RING_COLOR)};
+    box-shadow: 0 0 {FOCUS_GLOW_BLUR}px {FOCUS_GLOW_SPREAD}px {_c(FOCUS_GLOW_COLOR)}, {TILE_SHADOW}, inset 0 0 0 {BORDER_WIDTH}px {_c(FOCUS_RING_COLOR)};
 }}
 
 .minimap-tile-urgent {{
@@ -1574,43 +1388,6 @@ window {{
     background-color: {_c(INACTIVE_FILL_COLOR)};
     box-shadow: 0 4px 16px rgba(255, 85, 85, 0.95), 0 0 0 {TILE_OUTLINE_WIDTH + 2}px rgb(0, 0, 0), 0 0 0 {TILE_OUTLINE_WIDTH}px {_c(TILE_OUTLINE_COLOR)}, inset 0 0 0 {BORDER_WIDTH}px #FF5555;
 }}
-
-.minimap-empty {{
-    color: rgba(255, 255, 255, 0.3);
-    font-style: italic;
-    font-size: 12px;
-}}
-
-.minimap-tile.minimap-stacked,
-.minimap-tile-spine.minimap-stacked {{
-    border: none;
-    border-radius: 8px;
-    padding: 4px;
-    box-shadow: {STACKED_TILE_SHADOW};
-}}
-
-.minimap-tile-workspace.minimap-stacked {{
-    border: none;
-    border-radius: 8px;
-    padding: 4px;
-    box-shadow: {STACKED_TILE_SHADOW}, inset 0 0 0 4px #DA9E8A;
-}}
-
-.minimap-tile-focused.minimap-stacked {{
-    border: none;
-    border-radius: 8px;
-    padding: 4px;
-    box-shadow: {STACKED_TILE_SHADOW}, inset 0 0 0 4px {_c(FOCUS_RING_COLOR)};
-}}
-
-.minimap-column.minimap-col-stacked,
-.minimap-spine-column.minimap-col-stacked,
-.minimap-column-unfocused.minimap-col-stacked,
-.minimap-spine-column-unfocused.minimap-col-stacked {{
-    background-color: transparent;
-    overflow: visible;
-}}
-
 
 /* Compact strip tiles keep their own hover, click, tag and urgency state. */
 .minimap-mini {{

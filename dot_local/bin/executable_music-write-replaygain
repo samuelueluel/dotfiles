@@ -1,0 +1,75 @@
+#!/usr/bin/python3
+"""Copy ReplayGain values from the beets database into the audio files of one album directory.
+
+Writes only replaygain_* frames (TXXX in MP3, Vorbis comments in FLAC), so multi-value
+grouping and genre tags are untouched. Never use `beet write` for this: beets stores only
+the first grouping/genre value and would truncate them.
+"""
+import os
+import sys
+import argparse
+from beets import config
+from beets.library import Library
+from mutagen.id3 import ID3, TXXX
+from mutagen.flac import FLAC
+
+parser = argparse.ArgumentParser(description='Write beets ReplayGain values into the files of an album directory (non-recursive).')
+parser.add_argument('directory', help='Album directory path (already imported and analyzed with `beet replaygain -a`)')
+parser.add_argument('--dry-run', action='store_true')
+args = parser.parse_args()
+
+directory = os.path.abspath(os.path.expanduser(args.directory))
+if not os.path.isdir(directory):
+    print(f"Error: not a directory: {directory}", file=sys.stderr)
+    sys.exit(1)
+
+config.read()
+lib = Library(config['library'].as_filename(), config['directory'].as_filename())
+prefix = directory.rstrip('/') + '/'
+
+written = skipped = 0
+for item in lib.items():
+    path = item.path.decode()
+    if not path.startswith(prefix) or '/' in path[len(prefix):]:
+        continue
+    if item.get('rg_track_gain') is None or not item.get('rg_track_peak'):
+        print(f"No beets gain (run `beet replaygain -a` first): {path}")
+        skipped += 1
+        continue
+    vals = {
+        'replaygain_track_gain': f"{item.rg_track_gain:.2f} dB",
+        'replaygain_track_peak': f"{item.rg_track_peak:.6f}",
+    }
+    if item.get('rg_album_gain') is not None and item.get('rg_album_peak'):
+        vals['replaygain_album_gain'] = f"{item.rg_album_gain:.2f} dB"
+        vals['replaygain_album_peak'] = f"{item.rg_album_peak:.6f}"
+    print(f"File: {path}")
+    for k, v in vals.items():
+        print(f"  {k}: {v}")
+    if args.dry_run:
+        written += 1
+        continue
+    if path.lower().endswith('.mp3'):
+        tags = ID3(path)
+        for k in [k for k in tags.keys() if k.startswith('TXXX:') and k[5:].lower().startswith('replaygain_')]:
+            del tags[k]
+        for k, v in vals.items():
+            tags.add(TXXX(encoding=3, desc=k, text=[v]))
+        tags.save(v2_version=4)
+    elif path.lower().endswith('.flac'):
+        audio = FLAC(path)
+        for k in [k for k in audio.keys() if k.lower().startswith('replaygain_')]:
+            del audio[k]
+        for k, v in vals.items():
+            audio[k.upper()] = v
+        audio.save()
+    else:
+        print(f"Unsupported format, skipped: {path}")
+        skipped += 1
+        continue
+    written += 1
+
+if written == 0 and skipped == 0:
+    print(f"No beets items found in {directory} (run `beet import` first).", file=sys.stderr)
+    sys.exit(1)
+print(f"\nWritten: {written} | Skipped: {skipped}" + ("\n(dry run — no files written)" if args.dry_run else ""))

@@ -113,8 +113,8 @@ def set_values(audio, field, values):
         
     if isinstance(audio, MP3):
         tag_name, tag_class = _ID3[field]
-        encoding = audio.tags[tag_name].encoding if tag_name in audio.tags else 3
-        audio.tags[tag_name] = tag_class(encoding=encoding, text=values)
+        # Always UTF-8: reusing a legacy Latin-1 frame encoding fails on non-ASCII values
+        audio.tags[tag_name] = tag_class(encoding=3, text=values)
     elif isinstance(audio, FLAC):
         audio.tags[_VORBIS[field]] = values
 

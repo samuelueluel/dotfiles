@@ -32,6 +32,7 @@ x-scheme-handler/https=zen-utility.desktop
 x-scheme-handler/about=zen-utility.desktop
 x-scheme-handler/unknown=zen-utility.desktop
 x-scheme-handler/claude-cli=claude-code-url-handler.desktop
+x-scheme-handler/codex=chatgpt.desktop
 
 [Added Associations]
 text/markdown=dev.zed.Zed.desktop;

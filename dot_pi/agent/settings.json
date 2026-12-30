@@ -71,9 +71,8 @@
   "codemode": {
     "mode": "on"
   },
-  "lastChangelogVersion": "1.0.4",
+  "lastChangelogVersion": "1.12.0",
   "hideThinkingBlock": true,
-  "showCacheMissNotices": true,
   "compaction": {
     "enabled": true,
     "reserveTokens": 16384,
@@ -89,5 +88,17 @@
       "maxRetries": 0,
       "maxRetryDelayMs": 60000
     }
+  },
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  },
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0",
+    "{\"source\":\"npm:pi-tool-display\",\"scope\":\"user\"}": "0.5.0",
+    "{\"source\":\"npm:pi-blackhole\",\"scope\":\"user\"}": "0.6.2"
   }
 }

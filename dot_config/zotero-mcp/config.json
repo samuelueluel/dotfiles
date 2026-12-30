@@ -25,18 +25,18 @@
     "update_config": {
       "auto_update": false,
       "update_frequency": "manual",
-      "last_update": "2026-08-12T00:19:34.747731",
+      "last_update": "2026-10-09T01:23:23.690522",
       "update_days": 7
     },
     "last_sync_versions": {
-      "0": 1460
+      "0": 64
     },
-    "last_sync_version": 1460,
+    "last_sync_version": 64,
     "mineru": {
-      "enabled": true,
+      "enabled": false,
       "bin": "/var/home/samuel/mineru-rocm-venv/bin/magic-pdf",
       "config_json": "/var/home/samuel/magic-pdf-gpu.json",
-      "sidecar_dir": "/var/home/samuel/.config/zotero-mcp/mineru-sidecars",
+      "sidecar_dir": "/var/home/samuel/.config/zotero-mcp/surya-sidecars",
       "work_dir": "/var/home/samuel/.cache/zotero-mcp/mineru-work",
       "timeout_seconds": 14400,
       "backfill": false

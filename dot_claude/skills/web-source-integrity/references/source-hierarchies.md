@@ -63,7 +63,7 @@ This category covers confirmed phishing, malware, impersonation, fabricated-cita
 
 - A company source is appropriate for its own API, pricing, terms, feature availability, or public statement; pair it with independent evidence for performance or comparative superiority.
 - A government source is authoritative for its data or policy but may still embody definitional, political, or methodological choices; preserve those qualifications.
-- A social post or forum entry can be primary evidence of the author's statement or reported experience, but not automatically of the underlying fact.
+- A social post or forum entry can be primary evidence of the author's statement or reported experience, but not automatically of the underlying fact. Reddit reposts and aggregator subreddits are scraped copies; cite the original thread.
 - A secondary source may be preferable when the primary material is inaccessible, incomprehensible without specialist context, or itself the object of analysis. Label the evidentiary limitation.
 - A source can be useful despite being old when the claim is historical or the page documents a version-specific state. For fast-changing technical claims, verify the current version separately.
 

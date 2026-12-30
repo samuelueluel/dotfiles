@@ -1,21 +1,19 @@
 {
   "workflow": "none",
   "maxInlineContentChars": 12000,
+  "exaApiKey": "!/usr/bin/cat /var/home/samuel/.config/exa/api-key",
   "webSearch": {
-    "allowedProviders": ["searxng", "openai", "exa"]
+    "allowedProviders": ["exa", "searxng"]
   },
   "fetchRouting": {
     "allowRemoteHostedProviders": false
   },
   "searxngBaseUrl": "http://127.0.0.1:8888",
-  "openaiSearchProviders": ["openai-codex"],
-  "openaiSearchModel": "gpt-6-luna",
- "ssrf": { "allowRanges": ["127.0.0.0/8", "::1/128"] },
+  "ssrf": { "allowRanges": ["127.0.0.0/8", "::1/128"] },
   "searchRouting": {
     "providers": [
-      "searxng",
-      "openai",
-      "exa"
+      "exa",
+      "searxng"
     ],
     "useCurrentModel": false,
     "fallbackOn": [

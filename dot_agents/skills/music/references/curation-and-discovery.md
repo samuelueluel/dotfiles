@@ -36,13 +36,41 @@ Music curation and discovery operates across four synthesized pillars:
 
 ## Last.fm Tool Routing
 
-- `get_user_top_albums`, `get_user_top_artists`, `get_user_top_tracks`: personal play counts over the requested period; use `overall` when no period is implied.
-- `get_user_recent_tracks`: recency and last-180-day exclusion. Follow pagination far enough to cover the requested window; if complete coverage is impractical, label it partial.
-- `get_similar_artists`: primary artist/band relatedness route.
-- `get_similar_tracks`: track-level relatedness that can expose candidate albums.
-- `get_artist_top_albums`: convert a related artist into album candidates.
-- `get_tag_top_albums`: broaden discovery around a Last.fm tag; treat tags as discovery signals, not canonical RYM genres.
-- `get_album` and `get_artist`: identity, metadata, and global context; global listener/play counts are not Samuel's personal play counts.
+### Pi MCP Invocation Syntax
+
+The tool routes below are listed in functional shorthand. In the Pi harness, the server exposes them with the `lastfm_` prefix. Call them via `mcp` or `mcp__lastfm`:
+
+- **Flat argument dictionary:** Place tool parameters directly inside `args: { ... }`. Never double-wrap (e.g. do not pass `args: { args: { ... } }`).
+- **Tool naming:** Do not use raw Last.fm REST API method names (like `album.getInfo` or `album_getInfo`) or path-qualified names (`lastfm/lastfm_get_album`). Use the exact exposed names: e.g. `lastfm_get_album`.
+
+| Shorthand Route | Exposed MCP Tool Name | Required / Key Args |
+| :--- | :--- | :--- |
+| `get_user_top_albums` | `lastfm_get_user_top_albums` | `username: "samuelueluel"`, `period?: string`, `limit?: number` |
+| `get_user_top_artists` | `lastfm_get_user_top_artists` | `username: "samuelueluel"`, `period?: string`, `limit?: number` |
+| `get_user_top_tracks` | `lastfm_get_user_top_tracks` | `username: "samuelueluel"`, `period?: string`, `limit?: number` |
+| `get_user_recent_tracks` | `lastfm_get_user_recent_tracks` | `username: "samuelueluel"`, `limit?: number`, `page?: number` |
+| `get_similar_artists` | `lastfm_get_similar_artists` | `artist: string`, `limit?: number` |
+| `get_similar_tracks` | `lastfm_get_similar_tracks` | `artist: string`, `track: string`, `limit?: number` |
+| `get_artist_top_albums` | `lastfm_get_artist_top_albums` | `artist: string`, `limit?: number` |
+| `get_tag_top_albums` | `lastfm_get_tag_top_albums` | `tag: string`, `limit?: number` |
+| `get_album` | `lastfm_get_album` | `artist: string`, `album: string` |
+| `get_artist` | `lastfm_get_artist` | `artist: string` |
+
+Examples:
+```json
+mcp({ tool: "lastfm_get_similar_artists", args: { artist: "Opeth", limit: 5 } })
+mcp__lastfm({ tool: "lastfm_get_album", args: { artist: "Opeth", album: "Damnation" } })
+```
+
+### Route Semantics
+
+- `lastfm_get_user_top_albums`, `lastfm_get_user_top_artists`, `lastfm_get_user_top_tracks`: personal play counts over the requested period; use `overall` when no period is implied.
+- `lastfm_get_user_recent_tracks`: recency and last-180-day exclusion. Follow pagination far enough to cover the requested window; if complete coverage is impractical, label it partial.
+- `lastfm_get_similar_artists`: primary artist/band relatedness route.
+- `lastfm_get_similar_tracks`: track-level relatedness that can expose candidate albums.
+- `lastfm_get_artist_top_albums`: convert a related artist into album candidates.
+- `lastfm_get_tag_top_albums`: broaden discovery around a Last.fm tag; treat tags as discovery signals, not canonical RYM genres.
+- `lastfm_get_album` and `lastfm_get_artist`: identity, metadata, and global context; global listener/play counts are not Samuel's personal play counts.
 
 Last.fm exposes similar artists and tracks, not a direct similar-albums route. Build related album candidates from similar tracks' album identities or from the top albums of similar artists.
 

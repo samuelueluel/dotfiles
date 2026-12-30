@@ -263,7 +263,8 @@ def main():
     # 7. System Integration
     print("\n--- System Integration ---")
     run_command(["beet", "import", target_dir])
-    run_command(["beet", "replaygain", target_dir])
+    run_command(["beet", "replaygain", "-a", target_dir])
+    run_command(["music-write-replaygain", target_dir])
     run_command(["mpc", "update"])
 
     print("\nDone! Onboarding complete.")

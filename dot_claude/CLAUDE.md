@@ -4,7 +4,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 
 ## Environment
 
-- Turquoise-halo: custom immutable Fedora 44 image managed with BlueBuild. The ZBook image and host is always "turquoise-halo", never shortened to "turquoise" (the `~/turquoise` repo also builds other images).
+- Turquoise-halo: custom immutable Fedora 45 image managed with BlueBuild. The ZBook image and host is always "turquoise-halo", never shortened to "turquoise" (the `~/turquoise` repo also builds other images).
 - Hardware: HP ZBook Ultra G1a 14", Ryzen AI MAX+ PRO 395, Radeon 8060S, 125 GiB unified RAM.
 - Desktop: Niri on Wayland, zsh, and Ghostty.
 - Main tools include Zed, Yazi, Zen Browser, Obsidian, Dropbox, Zotero, Stata, MPD, and rmpc.
@@ -13,6 +13,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
   - `claude-zotero`: adds the Zotero MCP server and Zotero skills.
   - `claude-beta`: the Zotero suite plus the Stata MCP server and skills and the research prompt. Use it for Stata execution and empirical data work.
   - `claude-fam`: adds the `turbovault_family` MCP server for `~/Family-Vault/`.
+  - `claude-map`: adds the CalTopo skill for reading and writing CalTopo maps through `~/maps`.
 - Pi is a separate agent for local models (`pi`, via the Lemonade server) and other cloud models (`pihat`). Pi and Claude Code share skills under `~/.agents/skills`, and `piwork` manages both agents' sessions. Shared skills may name Pi's tools (`turbovault_read_note`) or syntax (`/skill:name`); use the Claude Code equivalents (`mcp__turbovault__read_note`, `/name`).
 ## Routing
 

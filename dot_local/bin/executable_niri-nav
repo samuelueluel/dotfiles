@@ -6,5 +6,41 @@ ACTION=$1
 pid=$(cat "${XDG_RUNTIME_DIR:-/tmp}/niri-minimap.pid" 2>/dev/null)
 [ -n "$pid" ] && kill -SIGUSR2 "$pid" 2>/dev/null
 
-# Perform the niri action
-niri msg action "$ACTION"
+case "$ACTION" in
+    focus-workspace-up|focus-workspace-down)
+        # Grid movement: keep the column index across workspaces instead of
+        # landing on niri's remembered column. Pick the target window up front
+        # and focus it in one action, so no window is focused in passing
+        # (which would clear its urgency alert). Shorter rows clamp to their
+        # last column; the column's most recently focused tile wins.
+        target=$(jq -rn --arg act "$ACTION" \
+            --argjson wins "$(niri msg --json windows)" \
+            --argjson wss "$(niri msg --json workspaces)" '
+            ($wins | map(select(.is_focused)) | first) as $fw
+            | select($fw != null and $fw.layout.pos_in_scrolling_layout != null)
+            | ($wss | map(select(.id == $fw.workspace_id)) | first) as $cur
+            | ($cur.idx + (if $act == "focus-workspace-up" then -1 else 1 end)) as $tidx
+            | ($wss | map(select(.output == $cur.output and .idx == $tidx)) | first) as $tws
+            | select($tws != null)
+            | ($wins | map(select(.workspace_id == $tws.id
+                                  and .layout.pos_in_scrolling_layout != null))) as $tw
+            | select($tw | length > 0)
+            | ([$fw.layout.pos_in_scrolling_layout[0],
+                ($tw | map(.layout.pos_in_scrolling_layout[0]) | max)] | min) as $col
+            | $tw | map(select(.layout.pos_in_scrolling_layout[0] == $col))
+            | max_by([(.focus_timestamp.secs // 0), (.focus_timestamp.nanos // 0),
+                      -.layout.pos_in_scrolling_layout[1]])
+            | .id' 2>/dev/null)
+        if [ -n "$target" ]; then
+            niri msg action focus-window --id "$target"
+        else
+            # Floating/no focused window, no workspace that way, or an empty
+            # target workspace: fall back to niri's own behavior.
+            niri msg action "$ACTION"
+        fi
+        ;;
+    *)
+        # Perform the niri action
+        niri msg action "$ACTION"
+        ;;
+esac
