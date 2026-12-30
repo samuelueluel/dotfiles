@@ -108,14 +108,11 @@ export default function workingStateRemindersExtension(pi: ExtensionAPI): void {
 
 	// Each model turn reports the full LLM-bound context; chars/4 over it drives
 	// the pre-compaction early warning. Fires while runway remains, so the state
-	// file is written before the cut instead of reconstructed after it.
+	// file is written before the cut instead of reconstructed after it. The same
+	// estimate gates the staleness nudge. agent_end is not used: it carries only
+	// that run's messages, so it would reset the estimate after every reply.
 	pi.on("turn_end", (event: any) => {
 		tracker.observeContextTokens(estimateTokens(event?.context?.llmMessages ?? []));
-	});
-
-	// Run boundaries carry the whole message array; same estimate, last-writer-wins.
-	pi.on("agent_end", (event: any) => {
-		tracker.observeContextTokens(estimateTokens(event?.messages ?? []));
 	});
 
 	// A request cycle starts when Pi begins an agent run. Bounded backoff:
@@ -147,8 +144,8 @@ export default function workingStateRemindersExtension(pi: ExtensionAPI): void {
 		content: () => tracker.consumeCompactionNudge() ?? null,
 	});
 
-	// Bounded staleness drift nudge, file-gated: silent whenever no state file
-	// exists for the current session UUID.
+	// Bounded staleness drift nudge: silent when no state file exists for the
+	// current session UUID, and until the context passes half the trigger.
 	registerReminder(pi, {
 		id: WORKING_STATE_STALENESS_REMINDER_ID,
 		label: "working-state-staleness",

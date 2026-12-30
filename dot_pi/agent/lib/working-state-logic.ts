@@ -13,6 +13,8 @@ export const DEFAULT_PRE_COMPACT_TRIGGER_TOKENS = 230000;
 export const DEFAULT_PRE_COMPACT_MARGIN_TOKENS = 40000;
 export const MAX_PRE_COMPACT_MARGIN_TOKENS = 200000;
 export const PRE_COMPACT_HYSTERESIS_TOKENS = 5000;
+/** Staleness nudges stay silent until the context passes this share of the compaction trigger. */
+export const STALENESS_MIN_TRIGGER_SHARE = 0.5;
 
 export interface WorkingStateConfig {
 	readonly stalenessThreshold: number;
@@ -148,7 +150,9 @@ export function readWorkingStateConfig(
  *   session_start (only when a state file already exists — the resume case).
  *   Consumed on the next evaluation; never re-armed by action traffic.
  * - Staleness nudge: armed when successful actions accumulate against an
- *   unchanged state-file mtime. Strictly silent when no state file exists —
+ *   unchanged state-file mtime, and held back until the context passes half
+ *   the compaction trigger: most sessions never compact, so earlier nudges
+ *   are noise. Strictly silent when no state file exists —
  *   creation pressure comes from the restore nudge and the skill, never from
  *   a timer.
  * - Pre-compaction nudge: edge-triggered on the estimated context size. Arms
@@ -169,6 +173,7 @@ export class WorkingStateTracker {
 	private stalenessDue = false;
 	private preCompactState: "idle" | "armed" | "fired" = "idle";
 	private tokensAtArm: number | undefined;
+	private contextTokens = 0;
 
 	public constructor(config: WorkingStateConfig, fsAdapter: WorkingStateFs) {
 		this.config = config;
@@ -215,9 +220,11 @@ export class WorkingStateTracker {
 	public resetPreCompact(): void {
 		this.preCompactState = "idle";
 		this.tokensAtArm = undefined;
+		this.contextTokens = 0;
 	}
 
 	public observeContextTokens(tokens: number): void {
+		this.contextTokens = tokens;
 		const armThreshold = this.config.preCompactTriggerTokens - this.config.preCompactMarginTokens;
 		const disarmThreshold = armThreshold - PRE_COMPACT_HYSTERESIS_TOKENS;
 		if (tokens >= armThreshold) {
@@ -287,6 +294,8 @@ export class WorkingStateTracker {
 
 	public consumeStalenessNudge(): string | undefined {
 		if (!this.stalenessDue) return undefined;
+		// Stay armed: the nudge is delivered once the context has grown enough.
+		if (this.contextTokens < this.config.preCompactTriggerTokens * STALENESS_MIN_TRIGGER_SHARE) return undefined;
 		this.stalenessDue = false;
 		if (this.nudgesThisCycle >= this.config.maxNudgesPerCycle) return undefined;
 

@@ -40,7 +40,7 @@ function removeStateDir(dir) {
 	fs.rmSync(dir, { recursive: true, force: true });
 }
 
-function makeHarness({ cwd, threshold = 15, maxNudges = 2, trigger, margin } = {}) {
+function makeHarness({ cwd, threshold = 15, maxNudges = 2, trigger, margin, startTokens = 130000 } = {}) {
 	process.env.PI_WORKING_STATE_STALE_THRESHOLD = String(threshold);
 	process.env.PI_WORKING_STATE_MAX_NUDGES = String(maxNudges);
 	if (trigger === undefined) delete process.env.PI_BLACKHOLE_COMPACT_AFTER_TOKENS;
@@ -67,6 +67,8 @@ function makeHarness({ cwd, threshold = 15, maxNudges = 2, trigger, margin } = {
 		async emit(name, event = {}) {
 			let result;
 			for (const handler of handlers.get(name) ?? []) result = await handler(event, ctx) ?? result;
+			// Staleness nudges need a context past half the trigger; start most tests there.
+			if (name === "session_start" && startTokens) await this.emit("turn_end", turnEndWithTokens(startTokens));
 			return result;
 		},
 	};
@@ -328,6 +330,43 @@ test("staleness nudges are bounded per request cycle and re-armed by agent_start
 	await harness.emit("agent_start");
 	await actions(harness, 2);
 	assert.match(await reminderText(harness), /successful actions/, "new cycle re-arms nudging");
+});
+
+test("staleness nudge waits until the context passes half the compaction trigger", async (t) => {
+	const dir = makeStateDir(true);
+	t.after(() => removeStateDir(dir));
+	for (const [trigger, below, above] of [[230000, 110000, 120000], [350000, 170000, 180000]]) {
+		const harness = makeHarness({ cwd: dir, threshold: 2, trigger, startTokens: 0 });
+		await harness.emit("session_start");
+		assert.match(await reminderText(harness), /re-read/);
+		await actions(harness, 5);
+		assert.equal(await reminderText(harness), undefined, "unknown context size is silent");
+		await emitTurnTokens(harness, below);
+		assert.equal(await reminderText(harness), undefined);
+		await emitTurnTokens(harness, above);
+		assert.match(await reminderText(harness), /~5 successful actions/, "delivered once past half");
+
+		await actions(harness, 2);
+		await harness.emit("session_compact");
+		assert.match(await reminderText(harness), /re-read/, "restore nudge is not gated");
+		assert.equal(await reminderText(harness), undefined, "compaction closes the gate again");
+	}
+});
+
+test("a finished run does not reset the context estimate or repeat the pre-compaction warning", async (t) => {
+	const dir = makeStateDir(true);
+	t.after(() => removeStateDir(dir));
+	const harness = makeHarness({ cwd: dir, threshold: 2, trigger: 230000 });
+	await harness.emit("session_start");
+	await reminderText(harness);
+	await emitTurnTokens(harness, 200000);
+	assert.match(await reminderText(harness), /NOW/);
+	await harness.emit("agent_end", { messages: [{ role: "user", content: "short run" }] });
+	await harness.emit("agent_start");
+	await actions(harness, 2);
+	assert.match(await reminderText(harness), /successful actions/);
+	await emitTurnTokens(harness, 201000);
+	assert.equal(await reminderText(harness), undefined);
 });
 
 test("strict silence when no state file exists, regardless of action volume", async (t) => {

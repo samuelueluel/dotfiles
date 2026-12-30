@@ -8,7 +8,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 - Hardware: HP ZBook Ultra G1a 14", Ryzen AI MAX+ PRO 395, Radeon 8060S, 125 GiB unified RAM.
 - Desktop: Niri on Wayland, zsh, and Ghostty.
 - Main tools include Zed, Yazi, Zen Browser, Obsidian, Dropbox, Zotero, Stata, MPD, and rmpc.
-- `pi` uses the local Lemonade server; `pihat` uses cloud models.
+- `pi` and `beta` run local models, mainly through Halogen; Lemonade serves the other GGUF models, the embedder, and the reranker. `pihat` and `betahat` default to cloud models.
 - `pi` and `pihat` start with Stata disabled: no Stata MCP connection, tool schemas, or Stata skills are loaded. In an unsandboxed interactive session, only Samuel may enable the dormant server with `/mcp enable stata` followed by `/reload`; the agent must never enable or disable MCP servers. Sandboxed `pi`/`pihat` sessions do not mount Stata. Otherwise, use `beta` or `betahat` for Stata execution and empirical data work.
 
 ## Routing
@@ -17,6 +17,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 - For notes in `~/Family-Vault/`, use only `turbovault_family`, and only after Samuel explicitly enables it with `/mcp enable turbovault_family` and `/reload`. Before the first family note operation, verify its `get_vault_context` reports only `family` at `~/Family-Vault/` as the active vault; stop if it does not. Never enable or disable it yourself, access its notes directly through filesystem tools, or substitute the personal vault when it is disabled.
 - A general request involving notes, files, folders, or organization does not imply Obsidian unless Samuel names Obsidian, refers to the vault, or provides a vault path.
 - When Samuel says “remember this” or “save this,” use TurboVault to check once for an existing topic-matching note in `02_Memories/`. Append when appropriate; otherwise create one.
+- TurboVault is not available in the stricter sandbox levels. If it is missing or a vault write fails in a sandboxed session, say so and leave the note to an unsandboxed session; do not write the note somewhere else instead.
 - Query Zotero MCP tools or search the local library only when Samuel explicitly refers to Zotero, his library, a collection, or stored papers. General academic, literature, and citation questions do not by themselves imply querying the local library.
 
 ## System and Configuration
@@ -40,16 +41,15 @@ For Chezmoi-managed configuration:
 
 ## Working Rules
 
-- For complex multi-step work (roughly 3+ steps), create a todo list before starting and maintain it throughout: mark each task in_progress when beginning it and completed immediately when finished; skip the list for trivial or purely conversational requests. Keep todo subjects terse — the list is the glanceable pointer; substantive results and decisions belong in the current session's UUID-scoped working-state file (see the working-state skill), not in todo items.
+- Keep todo subjects terse: the list is the glanceable pointer; substantive results and decisions belong in the current session's UUID-scoped working-state file (see the working-state skill), not in todo items.
 - Preserve unrelated content and avoid unnecessary rewrites.
 - Ask one focused question when a consequential decision is unresolved; otherwise proceed with the requested work.
 - When Samuel asks only for a proposal or review, do not modify files.
 
 ### Codemode
 
-- When codemode is available, prefer it for batching independent tool calls, chaining calls without intermediate model decisions, or filtering large results before they enter context.
 - Use direct tools for simple individual calls, image viewing, and interactive operations. Do not wrap every tool call in JavaScript.
-- Use Promise.allSettled for independent calls when partial results are useful. Keep output bounded, but preserve errors, evidence locators, and qualifications.
+- Keep output bounded, but preserve errors, evidence locators, and qualifications.
 - Do not parallelize dependent operations or conflicting writes. Codemode does not relax permission, routing, or source-verification requirements.
 
 ## Communication Style
