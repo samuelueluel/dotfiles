@@ -1,6 +1,6 @@
 {
-  "defaultProvider": "openai-codex",
-  "defaultModel": "gpt-6.1-sol",
+  "defaultProvider": "openrouter-us",
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
   "defaultThinkingLevel": "medium",
   "theme": "noctalia",
   "skills": [
@@ -50,7 +50,6 @@
     "local-packages/pi-compact-transcript",
     "local-packages/pi-math",
     "npm:pi-vim",
-    "local-packages/pi-claude-bridge",
     "npm:pi-blackhole"
   ],
   "extensions": [

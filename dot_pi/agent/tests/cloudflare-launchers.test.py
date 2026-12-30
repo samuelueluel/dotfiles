@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
 _pi_subagent_concurrency() { :; }
 _pi_theme_args() { typeset -ga _PI_THEME_ARGS=(); }
 _pi_cloud_model_scope() { print cloud-models; }
-_pi_non_bridge_model_scope() { print local-models; }
+_pi_local_model_scope() { print local-models; }
 _pi_pick_local_model() { print test-local; }
 _lem_preload() { :; }
 gum() {

@@ -7,7 +7,7 @@ import test from "node:test";
 import { createJiti, piCoreUrl, piPackageRoot } from "./helpers/pi-test-runtime.mjs";
 
 const jiti = createJiti(`${process.env.HOME}/.pi/agent/npm`, {
-	alias: { "@earendil-works/pi-ai": path.join(piPackageRoot, "node_modules/@earendil-works/pi-ai/dist/compat.js") },
+	alias: { "@earendil-works/pi-ai": path.join(piPackageRoot, "dist/core/extensions/pi-ai-extension-view.js") },
 });
 const extension = await jiti.import(
 	`${process.env.HOME}/.pi/agent/extensions/working-state-reminders.ts`,

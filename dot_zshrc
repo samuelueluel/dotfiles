@@ -310,9 +310,6 @@ model-check() {
 # Zed local LLM provider API key (dummy — no auth needed for Ramalama)
 export RAMALAMA_LOCAL_API_KEY=dummy
 
-# pi-claude-bridge debug log: ~/.pi/agent/claude-bridge.log + cc-cli-logs/
-export CLAUDE_BRIDGE_DEBUG=1
-
 alias pi-rebuild='podman build --no-cache -t localhost/pi-safe:latest -f "$HOME/dotfiles/dot_pi/Containerfile" "$HOME/dotfiles"'
 
 pi-safe-1() {
@@ -351,8 +348,6 @@ pi-safe-1() {
     -e PI_MCP_CONFIG_MODE \
     -e PI_BLACKHOLE_COMPACT_AFTER_TOKENS \
     -e PI_BLACKHOLE_MID_RUN_COMPACTION \
-    -e CLAUDE_BRIDGE_DEBUG \
-    -e CLAUDE_CONFIG_DIR="$HOME/.pi/agent/claude-code-sandbox-auth" \
     -e PULSE_SERVER="unix:/run/user/1000/pulse/native" \
     ${PI_CODING_AGENT_DIR:+-e PI_CODING_AGENT_DIR="$PI_CODING_AGENT_DIR"} \
     -v "$HOME":"$HOME":ro \
@@ -404,8 +399,6 @@ pi-safe-2() {
     -e PI_MCP_CONFIG_MODE \
     -e PI_BLACKHOLE_COMPACT_AFTER_TOKENS \
     -e PI_BLACKHOLE_MID_RUN_COMPACTION \
-    -e CLAUDE_BRIDGE_DEBUG \
-    -e CLAUDE_CONFIG_DIR="$HOME/.pi/agent/claude-code-sandbox-auth" \
     -e PULSE_SERVER="unix:/run/user/1000/pulse/native" \
     -v "$abs_dir":"$abs_dir" \
     -v "$HOME/.pi":"$HOME/.pi" \
@@ -459,8 +452,6 @@ pi-safe-3() {
     -e PI_MCP_CONFIG_MODE \
     -e PI_BLACKHOLE_COMPACT_AFTER_TOKENS \
     -e PI_BLACKHOLE_MID_RUN_COMPACTION \
-    -e CLAUDE_BRIDGE_DEBUG \
-    -e CLAUDE_CONFIG_DIR="$HOME/.pi/agent/claude-code-sandbox-auth" \
     -e PULSE_SERVER="unix:/run/user/1000/pulse/native" \
     -v "$abs_file":"$abs_file" \
     -v "$HOME/.pi":"$HOME/.pi" \
@@ -517,8 +508,6 @@ pi-safe-stata-1() {
     -e PI_MCP_CONFIG_MODE \
     -e PI_BLACKHOLE_COMPACT_AFTER_TOKENS \
     -e PI_BLACKHOLE_MID_RUN_COMPACTION \
-    -e CLAUDE_BRIDGE_DEBUG \
-    -e CLAUDE_CONFIG_DIR="$HOME/.pi/agent/claude-code-sandbox-auth" \
     -e "PATH=/usr/local/stata19:${PATH}" \
     -e PYSTATA_HOME=/usr/local/stata19 \
     -e "LD_LIBRARY_PATH=/home/linuxbrew/.linuxbrew/lib" \
@@ -577,8 +566,6 @@ pi-safe-stata-2() {
     -e PI_MCP_CONFIG_MODE \
     -e PI_BLACKHOLE_COMPACT_AFTER_TOKENS \
     -e PI_BLACKHOLE_MID_RUN_COMPACTION \
-    -e CLAUDE_BRIDGE_DEBUG \
-    -e CLAUDE_CONFIG_DIR="$HOME/.pi/agent/claude-code-sandbox-auth" \
     -e "PATH=/usr/local/stata19:${PATH}" \
     -e PYSTATA_HOME=/usr/local/stata19 \
     -e "LD_LIBRARY_PATH=/home/linuxbrew/.linuxbrew/lib" \
@@ -917,18 +904,17 @@ _pi_model_thinking() {
 }
 
 _pi_cloud_model_scope() {
-  local scope='openrouter-us/!(deepseek)/**:max,openrouter-us/deepseek/deepseek-v4.1-flash-1017:max,openrouter-ds/**:max,openai-codex/gpt-6-!(sol*):max,openai-codex/gpt-6.1-sol:medium,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max,antigravity/gemini-3.8-flash:max,claude-bridge/claude-opus-5-5,claude-bridge/claude-opus-5-5-max,claude-bridge/claude-sonnet-5-5,claude-bridge/claude-sonnet-5-5-max,claude-bridge/claude-sonnet-5,claude-bridge/claude-sonnet-5-max'
+  local scope='openrouter-us/!(deepseek)/**:max,openrouter-us/deepseek/deepseek-v4.1-flash-1017:max,openrouter-ds/**:max,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max'
   if _halogen_healthy; then
     scope+=',halogen/halogen-qwen3.8-flash-next-w4b,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen3.8-flash-next'
   fi
   print -r -- "$scope"
 }
 
-_pi_non_bridge_model_scope() {
-  # Positive provider allowlist: Pi's model matcher also tests bare model IDs,
-  # so a negative claude-bridge glob would not reliably exclude this provider.
+_pi_local_model_scope() {
+  # Positive provider allowlist for the local launchers (pi, beta).
   # Add new provider families here when they should be available in local launchers.
-  local scope='anthropic/**,halogen/**,local/**,openai-codex/**,openrouter-ds/**,openrouter-ds-max/**,openrouter-us/**,openrouter-us-max/**'
+  local scope='anthropic/**,halogen/**,local/**,openrouter-ds/**,openrouter-ds-max/**,openrouter-us/**,openrouter-us-max/**'
   print -r -- "$scope"
 }
 
@@ -976,7 +962,7 @@ pi() {
   _pi_subagent_concurrency 1
   _pi_nonstata_skills
   _pi_theme_args
-  local model_scope="$(_pi_non_bridge_model_scope)"
+  local model_scope="$(_pi_local_model_scope)"
 
   local model_id pi_model_id model_flag
   model_id=$(_pi_pick_local_model) || return 1
@@ -1115,7 +1101,7 @@ beta() {
   _pi_subagent_concurrency 1
   _pi_stata_skills
   _pi_theme_args
-  local model_scope="$(_pi_non_bridge_model_scope)"
+  local model_scope="$(_pi_local_model_scope)"
   local target="${1:-$PWD}" abs_target
   abs_target="$(realpath "$target" 2>/dev/null)" || { echo "Error: cannot resolve '$target'"; return 1; }
   [[ -d "$abs_target" ]] || { echo "Error: '$target' is not a directory."; return 1; }
