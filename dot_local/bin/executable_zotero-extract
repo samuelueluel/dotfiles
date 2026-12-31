@@ -1210,7 +1210,8 @@ def cmd_worklist(rundir):
         return
     if lowfi:
         print("# processed from PDF text layer (lower fidelity; consider "
-              "`zotero-sidecar.sh create KEY` then re-run):")
+              "`zotero-process start --run NAME --item KEY`, which needs "
+              "Samuel's approval, then re-run):")
         for e in lowfi:
             print(f"  {e['item_key']}  {e['title'][:70]}")
     if flagged:
