@@ -23,10 +23,18 @@ Use the exact-key path when an item's sidecar text changed but no new OCR is nee
 ```bash
 ZOTERO_LOCAL=true "$HOME/.local/share/uv/tools/zotero-mcp-server/bin/zotero-mcp-server" \
   update-db --fulltext --no-batch \
-  --item-key <ITEM_KEY> [--item-key <ANOTHER_ITEM_KEY>]
+  --item-key <ITEM_KEY>
 ```
 
-Re-embed many items with one call per item (a loop over keys), not one call over the whole set: a call that hangs costs only its item, and since `samuel-v0.11.0.27` an interrupted item keeps its old chunks. `--item-key` is repeatable and accepts live parent keys only. `--limit`, `--force-rebuild` and Batch API mode are rejected, so the request cannot broaden into a partial or destructive library update. The route bypasses DOI/title deduplication, skips the library deletion pass and leaves the sync watermark alone. Back up `chroma_db` and `bm25_index.json` first, as `zotero-process start` does.
+Back up the index before the first call:
+
+```bash
+cd ~/.config/zotero-mcp && stamp=$(date +%Y%m%d-%H%M%S)
+cp -a chroma_db "chroma_db.pre-refresh-$stamp"
+cp -a bm25_index.json "bm25_index.json.pre-refresh-$stamp"
+```
+
+Re-embed many items with one call per item (a loop over keys), not one call over the whole set: a call that hangs costs only its item, and since `samuel-v0.11.0.27` an interrupted item keeps its old chunks. `--item-key` is repeatable and accepts live parent keys only. `--limit`, `--force-rebuild` and Batch API mode are rejected, so the request cannot broaden into a partial or destructive library update. The route bypasses DOI/title deduplication, skips the library deletion pass and leaves the sync watermark alone.
 
 ## Sparse (BM25) Index
 
@@ -83,11 +91,17 @@ Re-index every changed item with the exact-item route afterwards. Do not re-enri
 
 Use this only after confirming unrecoverable Chroma corruption.
 
-1. Prefer restoring the newest verified backup: `~/.config/zotero-mcp/chroma_db.pre-run` (with `bm25_index.json.pre-run`) from the last processing run, or a `zotero-chroma-*.tar.gz` in `~/zotero-mcp-backups/`. Check `pragma quick_check` on the restored `chroma.sqlite3`, then re-index any items processed after that backup.
+1. Prefer restoring the newest verified backup: `~/.config/zotero-mcp/chroma_db.pre-run` (with `bm25_index.json.pre-run`) from the last processing run, or a `zotero-chroma-*.tar.gz` in `~/zotero-mcp-backups/`. Confirm that the backup holds Surya text; every row should say `surya-sidecar`:
+   ```bash
+   sqlite3 "file:<BACKUP>/chroma.sqlite3?immutable=1" \
+     "SELECT string_value, COUNT(*) FROM embedding_metadata WHERE key='fulltext_source' GROUP BY 1"
+   ```
+   Check `pragma quick_check` on the restored `chroma.sqlite3`, then re-index any items processed after that backup.
 2. If no usable backup exists, preview the rebuild helper's plan:
    ```bash
    "$HOME/.agents/skills/zotero-pipeline/scripts/recover-chroma.sh"
    ```
 3. Show the plan to Samuel and run it with `--confirm` only after explicit approval. It archives rather than deletes the damaged database, re-embeds from the live sidecars, rebuilds BM25 and restarts the service. Never run its underlying `--allow-mass-deletion` command directly.
+4. A whole-library rebuild merges records that share a DOI or title. Compare the indexed item keys with the archive's, and re-index any missing key with the exact-item route.
 
 Preserve the archive until recovery is verified.

@@ -57,7 +57,7 @@ Report the measure actually established:
 - `occurrences`: number of returned raw bibliography entries.
 - `distinct citing papers`: number of unique citing parent keys.
 
-Check whether the result reached the tool limit. The installed tool has no offset. If capped, report a lower bound or query individual known citing papers without broadening scope.
+The tool returns 10 entries by default and at most 100. Raise `limit` when counting. A result with as many entries as `limit` may be capped, and the tool has no offset. If capped, report a lower bound or query individual known citing papers without broadening scope.
 
 Do not call inbound-citation graph counts bibliography totals. Unresolved entries are invisible to resolved-edge graph rankings.
 

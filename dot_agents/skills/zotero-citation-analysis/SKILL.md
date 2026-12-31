@@ -47,10 +47,9 @@ Call `zotero_get_citation_neighbors` with:
 
 - Exact seed parent key.
 - `depth=1`.
-- Explicit direction when supported.
 - Explicit scope and collection key when applicable.
 
-Report each edge as incoming or outgoing. A one-hop result does not authorize recursive traversal or claims about the whole network.
+The tool has no direction option: it returns both the works the paper cites and the works that cite it. Report the direction Samuel asked for. Report each edge as incoming or outgoing. A one-hop result does not authorize recursive traversal or claims about the whole network.
 
 ## Bibliographic Coupling
 

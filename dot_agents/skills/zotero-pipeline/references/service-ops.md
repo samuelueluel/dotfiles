@@ -25,26 +25,23 @@
 | Audit returns `QUOTE_NOT_FOUND` | The submitted quote is not an exact normalized substring; common causes are reconstructed column text, omitted parentheticals/layout labels, OCR repair, or changed line-ending hyphenation | Reuse the exact successful query and copy a shorter exact contiguous source substring. Permit one targeted page/sidecar read within the repair budget. Do not infer that the paper lacks the claim. |
 | A retained evidence preview omits its quote, or retained positive-Rerank evidence reports conflicting score diagnostics | Stale service, mixed deployment, or response-contract drift | Verify the running package and restart the service before retrying. Preserve returned provenance fields and do not infer fabrication or source-level contradiction. |
 | `Live tag-filtered semantic search requires local Zotero mode` | Local SQLite unavailable or not configured | Restore local SQLite access and retry the same filtered call; never silently fall back to unfiltered search. |
-| `Connection error in upsert` during indexing | Embedder wedged | Probe embedder responsiveness (below) and restart container. |
+| `Connection error in upsert` during indexing | Embedder not responding | Probe it (below) and report to Samuel. Resume the run once it answers. |
 | Missing Python module in tool | Outdated package environment | Run `sjust uv` to reinstall the exact fork from `~/.Uvfile`, then restart `zotero-mcp.service`. |
 
-## Embedder Probe & Recovery
+## Embedder Probe
 
-Probe container responsiveness:
+Check whether the embedder answers. The first request can be slow while the model loads:
 ```bash
 time curl -s http://127.0.0.1:8082/v1/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"input":"probe","model":"embed"}' >/dev/null
 ```
-If unresponsive or deadlocked: `podman restart embedder`.
+If it does not answer, check `systemctl --user status lemonade-embed-proxy` and report to Samuel. Never restart the proxy or Lemonade yourself.
 
 ## Process Safety & Container Isolation
 
-- **Never host-wide `pkill llama-server`:** Containerized Podman engines run as host processes. Host-wide kills terminate embedder, reranker, and VLM engines simultaneously.
-- **Target specific containers instead:**
-  ```bash
-  podman exec lemonade pkill -9 llama-server
-  ```
+- **Never run `pkill llama-server`, on the host or inside the `lemonade` container.** Containerized engines run as host processes, so a host-wide kill stops the embedder, reranker and VLM together. Inside `lemonade` it stops the embedder, the reranker and any chat model Samuel is using.
+- **Stop only a leftover pipeline server:** `podman stop zotero-surya` for Surya, or `zotero-vlm-rocm.sh stop` for Qwen.
 - **Sandbox check:** Host tools in `~/.local/bin` require the host shell. Check environment with `command -v ramalama` (empty output indicates sandboxed environment).
 
 ## Offline SQLite Operations (Desktop Closed)

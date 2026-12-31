@@ -54,7 +54,9 @@ For a known phrase, table label, heading, or statistic, use `zotero_find_in_item
 
 Before quoting any number or formula from a passage or sidecar window, read its `reliability` field, any `[Table status]`, `[Equation status]`, `[Math status]`, or `[Page status]` line, and the paper-level `item_warning`. For a table listed in `problem_tables`, a window with `requires_pdf_check: true`, or a flagged equation, go straight to the PDF page in step 5 instead of trying another sidecar lookup. Use the returned `pdf_pages` as the page to search, not as a verified page for citation. Those pages belong to the reliability `attachment_key`; pass it to the PDF tools when the item has more than one PDF.
 
-Inspect the deployed schema before using an unfamiliar tool. For detailed lookup and continuation examples, load [bounded source-reading syntax](../../references/zotero/deep-dive-reading.md).
+Inspect the deployed schema before using an unfamiliar tool. Check these parameter bounds before the first retrieval call; if a call is rejected or you need another tool's bounds, load [tool parameters](../../references/zotero/tool-params.md). `find_in_item` has no `limit` (use `max_matches` 1–10; `max_chars` 256–16000 total). `find_in_pdf` rejects page ranges over 50. `read_pdf_pages` requires `start_page` (no `page` param). `read_passage` takes `neighbors` 0–2. Collect takes at most 4 items and 2 phrases per route.
+
+For detailed lookup and continuation examples, load [bounded source-reading syntax](../../references/zotero/deep-dive-reading.md).
 
 ### 4. Collect multiple exact routes when useful
 

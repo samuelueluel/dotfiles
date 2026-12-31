@@ -4,17 +4,17 @@
 
 ## Extended Tool Capabilities
 
-Pi exposes every Zotero MCP tool with one gateway-qualified `zotero_*` prefix. The transport-specific connector tools are `zotero_search` and `zotero_fetch`:
+These less common Zotero MCP tools support library work:
 
 | Tool | Capability | Notes |
 |---|---|---|
 | `zotero_get_pdf_outline` | PDF Table of Contents | Extracts TOC bookmarks via PyMuPDF in an isolated child process. |
 | `zotero_detect_pdf_regions` | Figure/Table Geometry | Extracts coordinate bounding boxes (1-indexed pages). |
-| `zotero_create_annotation` | Highlight & Area Notes | Writes annotations directly to Zotero SQLite database. |
+| `zotero_create_annotation` | Highlight & Area Notes | Creates annotations through the Zotero web API. |
 | `zotero_find_item_by_citation_key` | Better BibTeX Lookup | Resolves citekeys (e.g., `\citep{baumsnow2020}`). |
 | `zotero_compile_annotation_digest` | Collection Annotations | Compiles highlights and notes grouped by paper across a collection. |
 
-*Annotation Storage Note:* Highlights made in external PDF viewers (e.g., Okular) remain embedded in Dropbox PDF files and are read-only in Zotero. Only annotations created in Zotero Desktop or via `create_annotation` populate SQLite tables.
+*Annotation Storage Note:* Highlights made in external PDF viewers (e.g., Okular) remain embedded in Dropbox PDF files and are read-only in Zotero. Only annotations created in Zotero Desktop or via `zotero_create_annotation` become Zotero annotations. Those from the tool reach the local SQLite database after Zotero Desktop syncs.
 
 ## CSL Manuscript Exports
 
@@ -77,7 +77,7 @@ When filing lecture notes or textbooks into `Methods` (`2QWMWY2P`) or `Mathemati
 
 ### 3. Correcting & Updating Records
 - **Update Metadata:** `zotero_update_item(item_key="<KEY>", fields={"DOI": "...", "publicationTitle": "..."})`. `zotero_batch_edit_tags_and_extra(set_keys=...)` edits structured `Key: value` lines in `Extra`; it does not update native DOI or publication fields.
-- **Corrupt Metadata Replacement:** Delete item (`zotero_delete_item`) and re-ingest via `zotero-auto-ingest <pdf_path>`.
+- **Corrupt Metadata:** Repair the record in place with `zotero_update_item`. If that cannot work, show Samuel the exact record and what deleting it removes. Only after he confirms, delete it (`zotero_delete_item`) and re-ingest with `zotero-auto-ingest <pdf_path>`.
 
 ### 4. Working Paper to Published Journal Article Lifecycle
 1. Update `itemType` from `preprint` to `journalArticle`.

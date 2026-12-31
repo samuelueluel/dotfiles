@@ -13,7 +13,7 @@ REQUEST
 ├─ Explicit `zotero-extract` request: existing/interrupted run
 │    └─→ RESUME: status → manifest --json → pending loop
 └─ Explicit `zotero-extract` request: zero pending
-     └─→ CLOSE: manifest → worklist → reduce (citation-integrity)
+     └─→ CLOSE: manifest → worklist → synthesize (citation-integrity)
 ```
 
 ## Non-Negotiable Rules
@@ -33,7 +33,7 @@ REQUEST
 - Scope definition, verification, adjudication, and final synthesis always stay in the main session.
 
 
-Workflow boundary: `zotero` handles ordinary search, identity, metadata, and citation graphs. This skill starts only when extraction is explicitly chosen. The run operates on a frozen list of item keys. Synthesis happens in the main session only after all items are processed.
+Workflow boundary: the other Zotero skills handle ordinary search, identity, metadata, and citation graphs. This skill starts only when extraction is explicitly chosen. The run operates on a frozen list of item keys. Synthesis happens in the main session only after all items are processed.
 
 ## Scope Model
 
@@ -68,7 +68,13 @@ An extraction inventory is independent of the semantic search database. Papers p
    - If a paper does not meet the rule, mark it excluded (`mark excluded --reason out_of_scope_per_rule`).
    - If a sidecar is unreadable, mark it escalated (`mark escalated --reason "needs local sidecar rebuild"`).
    - If an item was closed by mistake, return it with `mark RUNDIR KEY pending --reason "<why>"` (any state except processed, which is final). The next `source` call revalidates hashes and picks up any sidecar built since closing.
-   - If an item escalated as `oversized_source` and the paper is worth extracting, carve it with `split-sidecar SIDECAR --max-chars N --out DIR`, dispatch one worker per part (part path in place of the source path; spans are part-local), remap spans by adding each part's `base_offset`, assemble one packet with quotes copied from the full sidecar at global offsets, and submit with `submit` (which revalidates everything verbatim). Each part performs its own omission pass; disclose the cross-part seam in synthesis.
+   - If an item escalated as `oversized_source` and the paper is worth extracting:
+     1. Split it with `split-sidecar SIDECAR --max-chars N --out DIR`.
+     2. Dispatch one worker per part, giving the part path in place of the source path. Each worker does its own omission pass.
+     3. Worker spans count from the start of the part. Add the part's `base_offset`, then copy each quote from the full sidecar into one packet.
+     4. Return the item to the queue with `mark RUNDIR KEY pending --reason "split extraction"`.
+     5. Submit the packet with `submit`, which rechecks every quote. Do not call `source` between these two steps: it escalates the item again.
+     6. In the synthesis, say that the paper was read in parts.
 6. **Close:** When zero items are pending, report the final counts to Samuel. The `worklist` command lists items that need sidecars created.
 7. **Synthesize Findings:** Adjudicate conflicts and synthesize results in the main session. All final claims use the `citation-integrity` footnote format.
 

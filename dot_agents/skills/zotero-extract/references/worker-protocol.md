@@ -54,9 +54,12 @@ Rules:
 - Do not report bibliography/reference-list entries as findings.
 - Do not estimate numbers obscured or absent from the text; flag them instead.
 - If a qualifying passage cannot be located exactly in the source, do not
-  invent a span; omit it and explain the limitation in an included note.
+  invent a span. Record the nearest exact text you can locate, with
+  `ambiguous: true` and `confidence: "low"`, and explain the problem in `note`.
+  Never return an empty records list when you saw qualifying content.
 - If the source content clearly does not match the item's title or type, record
-  the problem in a qualifying record's note as a probable sidecar misassignment.
+  one exact passage that shows the mismatch, with `kind: "qualification"` and
+  `ambiguous: true`, and name a probable sidecar misassignment in `note`.
 - Return raw JSON only: no Markdown fences, prose, or wrapper commentary.
 ```
 
@@ -83,7 +86,8 @@ Rules:
 - For oversized sources, `split-sidecar` carves section-aligned parts with
   base offsets; workers run the unchanged WorkerResultV1 contract per part
   file, and the orchestrator remaps spans (`global = local + base_offset`)
-  before assembling the packet for `submit`.
+  before assembling the packet for `submit`. Follow the oversized-source steps
+  in [`SKILL.md`](../SKILL.md), which return the item to `pending` first.
 
 ## Citation boundary
 
@@ -153,7 +157,7 @@ artifacts intact.
 | `pdftotext` not installed | `escalated` | `no_text_extractor: pdftotext not installed` |
 | `pdftotext` failure | `escalated` | `text_extraction_failed: ...` |
 | PDF with empty text layer (scanned) | `escalated` | `no_text_layer: PDF has no extractable text layer` |
-| Source text over the character budget | `escalated` | `oversized_source: ...` (unit processing not yet implemented) |
+| Source text over the character budget | `escalated` | `oversized_source: ...` (split it with the steps in `SKILL.md`) |
 | Sidecar vanished mid-run | `escalated` | `sidecar disappeared mid-run` |
 | Sidecar empty/garbled (worker judgment) | `escalated` (manual `mark`) | `needs local sidecar rebuild` |
 

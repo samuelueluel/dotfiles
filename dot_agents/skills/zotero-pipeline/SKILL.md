@@ -87,10 +87,10 @@ A code change to assembly, verification or repair is rolled out without fresh OC
 
 ## 5. Embeddings and Derived Indexes
 
-For exact-item refreshes of existing sidecar text, use `zotero_update_semantic_index(item_keys=[...])` or:
+To refresh items whose sidecar text changed, first back up `chroma_db` and `bm25_index.json` as [index maintenance](references/index-maintenance.md) shows. Then refresh one item per call, so a call that hangs costs only that item. Use `zotero_update_semantic_index(item_keys=["KEY"])` or:
 
 ```text
-zotero-mcp-server update-db --fulltext --no-batch --item-key KEY [--item-key OTHERKEY]
+zotero-mcp-server update-db --fulltext --no-batch --item-key KEY
 ```
 
 The exact-key route preserves every requested key, bypasses DOI/title deduplication, refreshes existing chunks and leaves the sync watermark alone. Never broaden it into a library rebuild.
@@ -109,7 +109,7 @@ For errors, load [service operations](references/service-ops.md); for index muta
 - Name the failing layer: source file, Surya OCR, assembly, repair VLM, index, embedder, reranker, Zotero metadata access, or response formatting.
 - A relevance miss does not establish corruption. Do not rebuild indexes to fix a clipped preview.
 - Missing `Rerank` means semantic output is discovery-only; direct reading through `zotero-source-reading` still works.
-- Prefer restoring a verified backup (`*.pre-run`, `*.pre-surya`, or `~/zotero-mcp-backups/`) over rebuilding. Run any recovery helper in dry-run mode first and proceed only after Samuel approves the shown targets.
+- Prefer restoring a verified backup (`*.pre-run` or `~/zotero-mcp-backups/`) over rebuilding. Before restoring, check the backup's date and that it holds Surya text. Never restore `*.pre-surya`: it holds the retired MinerU text. Run any recovery helper in dry-run mode first and proceed only after Samuel approves the shown targets.
 - Package reinstalls and deployments need Samuel's authorization and follow the pin in `~/.Uvfile`.
 
 ## 7. Report Outcomes

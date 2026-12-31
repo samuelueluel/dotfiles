@@ -134,13 +134,17 @@ When the candidates differ in outcome, duration (a short-lived dip right after t
 
 If the top-k boundary is tied — two estimates indistinguishable under the ranking rule — or an inference conflict on a close alternative remains unresolved after the available checks, do not declare a clear winner. Set `numerical_winner_status` or `substantive_winner_status` to `not_clear`, use `winner_type: top_k`, and report the outcome as a tie or “top-k plus tie”, naming the tied group. Tie-group estimates need verified source locators like any reported result, but they are not audit-bundle members; the audit covers the selected maxima and the ranking claim only. An unresolved p-value/CI or table-alignment conflict on the nearest competitor blocks a clear-winner declaration even when the leader's own evidence is unambiguous.
 
-For a multi-paper numerical ranking, draft the final quantitative and comparison claims in structured form and call `zotero_validate_evidence_bundle` with `allowed_item_keys` set to the selected top-one or top-three keys. Treat it as a linter only. It can detect evidence from unselected papers, missing evidence links, scale or uncertainty fields, comparator items, calculation labels, page provenance, and unresolved ambiguity. Passing does not establish substantive support and is never cited.
-
-After substantive verification, apply `citation-integrity`’s one-pass final contract-audit rule to the audit-ready claims that will actually appear in the answer. Persist the terminal cards to `~/.agents/scratch/<YYYY-MM-DD>-<task-slug>-cards.md` (cards only, no prose) once the manifest validates, so a compacted or later session resumes without re-reads. Rebuild the file if the scope changes; never trust a stale one.
+Persist the terminal cards to `~/.agents/scratch/<YYYY-MM-DD>-<task-slug>-cards.md` (cards only, no prose) once the manifest validates, so a compacted or later session resumes without re-reads. Rebuild the file if the scope changes; never trust a stale one.
 
 ### 6. Deep-verify, answer, and stop
 
 After every item has a terminal result card, deep-verify the winner and only the close alternatives needed to explain the ranking. Do not retrieve detailed statistics for papers that will only be named.
+
+If deep verification changes a selected estimate or the winner, correct the cards and validate the manifest again.
+
+For a multi-paper numerical ranking, draft the final quantitative and comparison claims in structured form and call `zotero_validate_evidence_bundle` with `allowed_item_keys` set to the selected top-one or top-three keys. Treat it as a linter only. It can detect evidence from unselected papers, missing evidence links, scale or uncertainty fields, comparator items, calculation labels, page provenance, and unresolved ambiguity. Passing does not establish substantive support and is never cited.
+
+After substantive verification, apply `citation-integrity`’s one-pass final contract-audit rule to the audit-ready claims that will actually appear in the answer.
 
 Lead with the winner and the qualification needed to interpret it. Normally give:
 
