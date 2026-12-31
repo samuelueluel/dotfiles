@@ -204,7 +204,7 @@ def test_haiku_first_then_openrouter_fallback() -> None:
         calls = []
         draft = psl.run_logger(transcript, runner=_logger_runner({psl.LOGGER_MODEL}, calls), **kwargs)
         assert calls == [psl.LOGGER_MODEL, psl.FALLBACK_LOGGER_MODEL]
-        assert draft["title"] == "openrouter-us-max/deepseek/deepseek-v4.1-flash"
+        assert draft["title"] == "openrouter-us/deepseek/deepseek-v4.1-flash-1214"
         try:
             psl.run_logger(
                 transcript,

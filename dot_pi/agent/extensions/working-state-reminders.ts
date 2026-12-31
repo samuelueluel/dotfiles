@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
 import {
 	estimateTokens,
+	readPreCompactTriggerTokens,
 	readWorkingStateConfig,
 	WorkingStateTracker,
 	stateFilePath,
@@ -111,7 +112,8 @@ export default function workingStateRemindersExtension(pi: ExtensionAPI): void {
 	// file is written before the cut instead of reconstructed after it. The same
 	// estimate gates the staleness nudge. agent_end is not used: it carries only
 	// that run's messages, so it would reset the estimate after every reply.
-	pi.on("turn_end", (event: any) => {
+	pi.on("turn_end", (event: any, ctx: any) => {
+		tracker.setTriggerTokens(readPreCompactTriggerTokens(process.env, ctx?.model?.contextWindow));
 		tracker.observeContextTokens(estimateTokens(event?.context?.llmMessages ?? []));
 	});
 

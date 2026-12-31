@@ -885,7 +885,7 @@ _pi_model_thinking() {
 }
 
 _pi_cloud_model_scope() {
-  local scope='openrouter-us/!(deepseek)/**:max,openrouter-us/deepseek/deepseek-v4.1-flash-1017:max,openrouter-ds/**:max,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max'
+  local scope='openrouter-us/**:max,openrouter-ds/**:max,openrouter-us-max/**:max,openrouter-ds-max/**:max'
   if _halogen_healthy; then
     scope+=',halogen/halogen-qwen3.8-flash-next-ht43,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen4-35b-a3b,halogen/halogen-nemochonk-nano,halogen/halogen-qwen3.8-flash-next'
   fi
@@ -895,7 +895,7 @@ _pi_cloud_model_scope() {
 _pi_local_model_scope() {
   # Positive provider allowlist for the local launchers (pi, beta).
   # Add new provider families here when they should be available in local launchers.
-  local scope='anthropic/**,halogen/**,local/**,openrouter-ds/**,openrouter-ds-max/**,openrouter-us/**,openrouter-us-max/**'
+  local scope='halogen/**,local/**,openrouter-us/**,openrouter-ds/**,openrouter-us-max/**,openrouter-ds-max/**'
   print -r -- "$scope"
 }
 
@@ -912,7 +912,7 @@ _pi_subagent_concurrency() {
 }
 
 pi() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) set 350000 instead
+  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) follow the model window instead
   local -x PI_BLACKHOLE_MID_RUN_COMPACTION=resume    # transparent mid-run compaction at turn seams; cloud stays off
   _pi_subagent_concurrency 1
   _pi_nonstata_skills
@@ -982,7 +982,7 @@ pi() {
 }
 
 pihat() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=350000  # cloud absolute compaction trigger; local sessions (pi/beta) set 230000 instead
+  local +x PI_BLACKHOLE_COMPACT_AFTER_TOKENS  # not passed on: compact at 87.5% of the model's window (pi-blackhole-config.json)
   local launcher=pihat
   local mcp_config="$HOME/.pi/agent/mcp-adapter.json"
   if [[ "${_PI_CLOUDFLARE_PROFILE:-0}" == 1 ]]; then
@@ -996,7 +996,7 @@ pihat() {
   # Routing baked into models.json: openrouter-us (US key) and openrouter-ds
   # (CN key) carry parallel entries; defaults use the US key. Switch model and thinking via /model
   # and Shift+Tab; per-model sampling via samplingParams.
-  local model_flag="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}"
+  local model_flag="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214:max}"
   local _thinking="$(_pi_model_thinking "$model_flag")"
   # Expose Halogen only while its engine-aware /health endpoint is ready.
   local model_scope="$(_pi_cloud_model_scope)"
@@ -1047,12 +1047,12 @@ pihat() {
 cf() {
   local -x PI_MCP_CONFIG_MODE=exclusive  # cf never merges project/shared MCP overrides
   local _PI_CLOUDFLARE_PROFILE=1
-  local PIHAT_MODEL="${CF_MODEL:-${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}}"
+  local PIHAT_MODEL="${CF_MODEL:-${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214:max}}"
   pihat "$@"
 }
 
 beta() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) set 350000 instead
+  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) follow the model window instead
   local -x PI_BLACKHOLE_MID_RUN_COMPACTION=resume    # transparent mid-run compaction at turn seams; cloud stays off
   _pi_subagent_concurrency 1
   _pi_stata_skills
@@ -1102,7 +1102,7 @@ beta() {
 }
 
 betahat() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=350000  # cloud absolute compaction trigger; local sessions (pi/beta) set 230000 instead
+  local +x PI_BLACKHOLE_COMPACT_AFTER_TOKENS  # not passed on: compact at 87.5% of the model's window (pi-blackhole-config.json)
   _pi_subagent_concurrency 4
   _pi_stata_skills
   _pi_theme_args
@@ -1110,7 +1110,7 @@ betahat() {
   # Routing baked into models.json: openrouter-us (US key) and openrouter-ds
   # (CN key) carry parallel entries; defaults use the US key. Switch model and thinking via /model
   # and Shift+Tab; per-model sampling via samplingParams.
-  local model_flag="${BETAHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017:max}"
+  local model_flag="${BETAHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214:max}"
   local _thinking="$(_pi_model_thinking "$model_flag")"
   # Expose Halogen only while its engine-aware /health endpoint is ready.
   local model_scope="$(_pi_cloud_model_scope)"

@@ -10,6 +10,8 @@ export const MAX_STALENESS_THRESHOLD = 100;
 export const DEFAULT_MAX_NUDGES_PER_CYCLE = 2;
 export const MAX_NUDGES_PER_CYCLE = 10;
 export const DEFAULT_PRE_COMPACT_TRIGGER_TOKENS = 230000;
+/** Must equal compactAfterRatio in pi-blackhole-config.json (checked by working-state.test.mjs). */
+export const COMPACT_WINDOW_RATIO = 0.875;
 export const DEFAULT_PRE_COMPACT_MARGIN_TOKENS = 40000;
 export const MAX_PRE_COMPACT_MARGIN_TOKENS = 200000;
 export const PRE_COMPACT_HYSTERESIS_TOKENS = 5000;
@@ -96,15 +98,21 @@ export function estimateTokens(messages: unknown): number {
 	return Math.ceil(json.length / 4);
 }
 
-/** Trigger resolution: the launcher env owns the live threshold; the fallback is the lowest samuel-preset anchor. */
+/**
+ * Same order as blackhole: the launcher env (pi, beta) wins; otherwise a fixed
+ * share of the current model's window (pihat, betahat). The default covers
+ * the moment before a model is known.
+ */
 export function readPreCompactTriggerTokens(
 	env: Readonly<Record<string, string | undefined>> = process.env,
+	contextWindow?: number,
 ): number {
 	const raw = env.PI_BLACKHOLE_COMPACT_AFTER_TOKENS;
 	if (raw !== undefined) {
 		const parsed = Number(raw);
 		if (Number.isSafeInteger(parsed) && parsed >= 1000) return parsed;
 	}
+	if (contextWindow !== undefined && contextWindow > 0) return Math.floor(contextWindow * COMPACT_WINDOW_RATIO);
 	return DEFAULT_PRE_COMPACT_TRIGGER_TOKENS;
 }
 
@@ -174,9 +182,11 @@ export class WorkingStateTracker {
 	private preCompactState: "idle" | "armed" | "fired" = "idle";
 	private tokensAtArm: number | undefined;
 	private contextTokens = 0;
+	private triggerTokens: number;
 
 	public constructor(config: WorkingStateConfig, fsAdapter: WorkingStateFs) {
 		this.config = config;
+		this.triggerTokens = config.preCompactTriggerTokens;
 		this.fsAdapter = fsAdapter;
 	}
 
@@ -223,9 +233,14 @@ export class WorkingStateTracker {
 		this.contextTokens = 0;
 	}
 
+	/** Follows /model: a larger window moves the warning later, a smaller one earlier. */
+	public setTriggerTokens(tokens: number): void {
+		this.triggerTokens = tokens;
+	}
+
 	public observeContextTokens(tokens: number): void {
 		this.contextTokens = tokens;
-		const armThreshold = this.config.preCompactTriggerTokens - this.config.preCompactMarginTokens;
+		const armThreshold = this.triggerTokens - this.config.preCompactMarginTokens;
 		const disarmThreshold = armThreshold - PRE_COMPACT_HYSTERESIS_TOKENS;
 		if (tokens >= armThreshold) {
 			if (this.preCompactState === "idle") {
@@ -245,7 +260,7 @@ export class WorkingStateTracker {
 		if (!file || this.tokensAtArm === undefined) return undefined;
 		return preCompactNudgeText(
 			this.tokensAtArm,
-			this.config.preCompactTriggerTokens,
+			this.triggerTokens,
 			this.fsAdapter.existsSync(file),
 			file,
 		);
@@ -295,7 +310,7 @@ export class WorkingStateTracker {
 	public consumeStalenessNudge(): string | undefined {
 		if (!this.stalenessDue) return undefined;
 		// Stay armed: the nudge is delivered once the context has grown enough.
-		if (this.contextTokens < this.config.preCompactTriggerTokens * STALENESS_MIN_TRIGGER_SHARE) return undefined;
+		if (this.contextTokens < this.triggerTokens * STALENESS_MIN_TRIGGER_SHARE) return undefined;
 		this.stalenessDue = false;
 		if (this.nudgesThisCycle >= this.config.maxNudgesPerCycle) return undefined;
 

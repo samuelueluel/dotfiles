@@ -1,6 +1,6 @@
 {
   "defaultProvider": "openrouter-us",
-  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1214",
   "defaultThinkingLevel": "medium",
   "modelThinkingLevels": {
     "halogen/halogen-nemochonk-nano": "max",
@@ -72,6 +72,7 @@
     "extensions/todo-reminders.ts",
     "extensions/workflow-invariants.ts",
     "extensions/working-state-reminders.ts",
+    "extensions/compaction-user-messages.ts",
     "-builtin:mcp"
   ],
   "defaultTools": [

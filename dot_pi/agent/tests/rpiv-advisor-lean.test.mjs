@@ -128,7 +128,7 @@ test("long sessions refresh a checkpoint from one serialized scribe input", asyn
 		),
 	);
 
-	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash" };
+	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash-1214" };
 	let scribeRequest;
 	const completeSimple = async (_model, request, options) => {
 		scribeRequest = { request, options };
@@ -208,7 +208,7 @@ test("checkpoint refresh merges only prior checkpoint plus new delta", async () 
 		throughEntryId: "old-boundary",
 	};
 	const delta = Array.from({ length: 13 }, (_, index) => user(`NEW-DELTA-${index}`, index + 1));
-	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash" };
+	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash-1214" };
 	let scribeInput = "";
 	const completeSimple = async (_model, request) => {
 		scribeInput = request.messages[0].content[0].text;
@@ -238,7 +238,7 @@ test("scribe failure preserves the old checkpoint and raw delta", async () => {
 		throughEntryId: "old-boundary",
 	};
 	const delta = Array.from({ length: 13 }, (_, index) => user(`UNSUMMARIZED-${index}`, index + 1));
-	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash" };
+	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash-1214" };
 	const completeSimple = async () => {
 		throw new Error("scribe unavailable");
 	};
@@ -584,7 +584,7 @@ test("thrown advisor authentication is returned in the normal error envelope", a
 test("evidence reaches the scribe, checkpoint, and advisor briefing, then survives one hop", async () => {
 	const evidence = "EXACT-EVIDENCE-BLOB line two";
 	const delta = Array.from({ length: 13 }, (_, index) => user(`delta-${index}`, index + 1));
-	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash" };
+	const model = { provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash-1214" };
 	let scribeInput = "";
 	const first = await buildLeanAdvisorMessages({
 		ctx: dummyContext(model),
@@ -719,7 +719,7 @@ test("skill reads are bounded before scribe serialization", async () => {
 	];
 	let scribeInput = "";
 	await buildLeanAdvisorMessages({
-		ctx: dummyContext({ provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash" }),
+		ctx: dummyContext({ provider: "openrouter-us", id: "deepseek/deepseek-v4.1-flash-1214" }),
 		rawSessionMessages: raw,
 		completeSimple: async (_model, request) => {
 			scribeInput = request.messages[0].content[0].text;

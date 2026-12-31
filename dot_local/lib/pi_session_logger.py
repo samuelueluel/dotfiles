@@ -18,7 +18,7 @@ from agent_transcripts import read_transcript_text
 # Fallback: DeepSeek V4.1 Flash through Pi on the US OpenRouter key, 1M-context
 # provider variant.
 LOGGER_MODEL = "claude-haiku-5-5"
-FALLBACK_LOGGER_MODEL = "openrouter-us-max/deepseek/deepseek-v4.1-flash"
+FALLBACK_LOGGER_MODEL = "openrouter-us/deepseek/deepseek-v4.1-flash-1214"
 LOGGER_THINKING = "max"
 LOGGER_TIMEOUT_SECONDS = 1500
 LOGGER_MAX_TRANSCRIPT_CHARS = 1_500_000

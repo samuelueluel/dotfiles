@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Music Agent: dedicated pihat session with music skill and Last.fm MCP
 
-MODEL="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1017}"
-SCOPE='openrouter-us/**:max,openrouter-ds/**:max,openrouter-us-max/!(anthropic)/**:max,openrouter-ds-max/**:max'
+MODEL="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214}"
+SCOPE='openrouter-us/**:max,openrouter-ds/**:max,openrouter-us-max/**:max,openrouter-ds-max/**:max'
 STATE_DIR="$HOME/.pi/running"
 mkdir -p "$STATE_DIR"
 STATE_FILE="$STATE_DIR/$$.state"

@@ -3,24 +3,8 @@
   "compaction": "auto",
   "compactionEngine": "blackhole",
   "skipForProviders": [],
-  "compactAfterPreset": "samuel",
-  "compactAfterPresets": {
-    "samuel": [
-      {
-        "window": 262144,
-        "ratio": 0.8774
-      },
-      {
-        "window": 400000,
-        "ratio": 0.875
-      },
-      {
-        "window": 1048576,
-        "ratio": 0.3337
-      }
-    ]
-  },
+  "compactAfterRatio": 0.875,
   "debugLog": false,
-  "_comment": "memory:false disables the Observer/Reflector/Dropper LLM workers (no background bookkeeping; re-enable with /blackhole om-on). compactionEngine: blackhole = deterministic structural summaries. skipForProviders: empty, so blackhole owns compaction on every provider. TRIGGER POLICY (2026-09-28): per-session-type ABSOLUTE thresholds via launcher env PI_BLACKHOLE_COMPACT_AFTER_TOKENS \u2014 local (pi/beta) 240000, cloud (pihat/betahat) 350000. The samuel preset mirrors that policy for env-less launches: 262144 cap -> 240k, 400000 cap -> 350k, 1M -> 350k. tailBehavior pi-default: keep pi's ~20k verbatim tail at the compaction cut instead of only the last user message (LangWatch preserved-tail recommendation). debugLog: set true to write ~/.pi/agent/pi-blackhole/debug.ndjson.",
+  "_comment": "memory:false disables the Observer/Reflector/Dropper LLM workers (no background bookkeeping; re-enable with /blackhole om-on). compactionEngine: blackhole = deterministic structural summaries, no model call. skipForProviders: empty, so blackhole owns compaction on every provider. TRIGGER (2026-12-30): compactAfterRatio 0.875 of the current model's window, re-read after /model: 262144 -> 229k, 400000 -> 350k, 1048576 -> 917k (the -max models, for full dumps and RAG). pi and beta still pin 230000 through PI_BLACKHOLE_COMPACT_AFTER_TOKENS, which always wins; pihat and betahat set no value. Do not go higher on 1M: OpenRouter can count 12% more tokens than the provider and rejects requests over the window. Keep COMPACT_WINDOW_RATIO in lib/working-state-logic.ts equal. tailBehavior pi-default: keep Pi's ~20k verbatim tail. extensions/compaction-user-messages.ts adds the user's own messages to every summary. debugLog: set true to write ~/.pi/agent/pi-blackhole/debug.ndjson.",
   "tailBehavior": "pi-default"
 }

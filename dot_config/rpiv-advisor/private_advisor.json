@@ -1,5 +1,5 @@
 {
-  "scribeModelKey": "openrouter-us/deepseek/deepseek-v4.1-flash",
+  "scribeModelKey": "openrouter-us/deepseek/deepseek-v4.1-flash-1214",
   "scribeEffort": "max",
   "protocolMode": "both",
   "maxSkillToolRounds": 2,

@@ -578,6 +578,28 @@ test("pre-compaction nudge re-arms only after the context shrinks below hysteres
 	assert.match(await reminderText(harness), /update .*working-state\/[0-9a-f-]+\.md NOW/);
 });
 
+test("without the launcher env the trigger follows the model window, also after a switch", async (t) => {
+	const dir = makeStateDir(true);
+	t.after(() => removeStateDir(dir));
+	const config = JSON.parse(fs.readFileSync(`${process.env.HOME}/.pi/agent/pi-blackhole/pi-blackhole-config.json`, "utf8"));
+	const logic = await jiti.import(`${process.env.HOME}/.pi/agent/lib/working-state-logic.ts`);
+	assert.equal(config.compactAfterRatio, logic.COMPACT_WINDOW_RATIO);
+	assert.equal(logic.readPreCompactTriggerTokens({}, 262144), 229376);
+	assert.equal(logic.readPreCompactTriggerTokens({}, 400000), 350000);
+	assert.equal(logic.readPreCompactTriggerTokens({}, 1048576), 917504);
+	assert.equal(logic.readPreCompactTriggerTokens({ PI_BLACKHOLE_COMPACT_AFTER_TOKENS: "230000" }, 1048576), 230000);
+
+	const harness = makeHarness({ cwd: dir });
+	harness.ctx.model = { contextWindow: 1048576 };
+	await harness.emit("session_start");
+	await reminderText(harness);
+	await emitTurnTokens(harness, 450000);
+	assert.equal(await reminderText(harness), undefined, "a full dump on the 1M model stays quiet");
+	harness.ctx.model = { contextWindow: 400000 };
+	await emitTurnTokens(harness, 320000);
+	assert.match(await reminderText(harness), /compaction trigger ≈350k/);
+});
+
 test("pre-compaction trigger honors the launcher env and the margin env override", async (t) => {
 	const dir = makeStateDir(true);
 	t.after(() => removeStateDir(dir));
