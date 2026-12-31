@@ -5,6 +5,7 @@
   "modelThinkingLevels": {
     "gufo/nemochonk-nano": "max",
     "gufo/qwen4-35b-a3b": "xhigh",
+    "gufo/qwen4-35b-a3b-q8": "xhigh",
     "gufo/qwen3.8-flash-next": "xhigh",
     "local/UD-Q4_K_XL": "xhigh",
     "local/UD-IQ4_XS": "xhigh"

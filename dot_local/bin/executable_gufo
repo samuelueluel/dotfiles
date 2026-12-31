@@ -26,14 +26,16 @@ FLASH_MTP=mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
 usage() {
   cat <<'EOF'
 Usage:
-  gufo start  [flash|qwen4|nemo] [DRAFTER]  Start the server without waiting
-  gufo ensure [flash|qwen4|nemo] [DRAFTER]  Start it if needed and wait until ready
+  gufo start  [flash|qwen4|qwen4-q8|nemo] [DRAFTER]  Start the server without waiting
+  gufo ensure [flash|qwen4|qwen4-q8|nemo] [DRAFTER]  Start it if needed and wait until ready
   gufo status | stop | logs [podman logs options]
   gufo model install ID                     Download weights (also: model list, verify, update)
   gufo COMMAND...                           Any other Gufo command, offline (e.g. diagnose)
 
-DRAFTER is dflash2, mtp, or off. Defaults: dflash2 for flash and qwen4, mtp for nemo.
-Served model names (also accepted as variants): qwen3.8-flash-next, qwen4-35b-a3b, nemochonk-nano.
+DRAFTER is dflash2, mtp, or off. Defaults: dflash2, except mtp for nemo.
+qwen4 is UD-Q4_K_XL (faster); qwen4-q8 is UD-Q8_K_XL (closer to the original weights).
+Served model names (also accepted as variants): qwen3.8-flash-next, qwen4-35b-a3b,
+qwen4-35b-a3b-q8, nemochonk-nano.
 Only one model runs at a time. Starting one unloads Lemonade's chat model.
 EOF
 }
@@ -59,17 +61,19 @@ resolve_variant() {
   case "${1:-}" in
     flash|qwen3.8-flash-next) echo flash ;;
     qwen4|qwen4-35b-a3b)      echo qwen4 ;;
+    qwen4-q8|qwen4-35b-a3b-q8) echo qwen4-q8 ;;
     nemo|nemochonk-nano)      echo nemo ;;
     "")
       if [[ -t 0 && -t 2 ]] && command -v gum >/dev/null 2>&1; then
         local pick
-        pick=$(gum choose --header "gufo model" --height 3 \
-          "nemo    NemoChonk Nano 95B" "qwen4   Qwen4 35B-A3B" "flash   Qwen3.8 Flash-Next") || return 1
+        pick=$(gum choose --header "gufo model" --height 4 \
+          "nemo      NemoChonk Nano 95B" "qwen4     Qwen4 35B-A3B, Q4" \
+          "qwen4-q8  Qwen4 35B-A3B, Q8" "flash     Qwen3.8 Flash-Next") || return 1
         echo "${pick%% *}"
       else
         echo flash
       fi ;;
-    *) die "unknown model: $1 (use flash, qwen4, or nemo)" ;;
+    *) die "unknown model: $1 (use flash, qwen4, qwen4-q8, or nemo)" ;;
   esac
 }
 
@@ -114,7 +118,8 @@ start_server() {
   drafter=${2:-}
   [[ -n "$drafter" ]] || { [[ "$variant" == nemo ]] && drafter=mtp || drafter=dflash2; }
   case "$variant:$drafter" in
-    flash:dflash2|flash:mtp|flash:off|qwen4:dflash2|qwen4:mtp|qwen4:off|nemo:mtp|nemo:off) ;;
+    flash:dflash2|flash:mtp|flash:off|qwen4:dflash2|qwen4:mtp|qwen4:off|\
+    qwen4-q8:dflash2|qwen4-q8:mtp|qwen4-q8:off|nemo:mtp|nemo:off) ;;
     *) die "$variant does not support the drafter '$drafter'" ;;
   esac
 
@@ -148,6 +153,9 @@ start_server() {
     qwen4)
       need=48
       serve=(--model qwen4-35b-a3b-q4 --served-model-name qwen4-35b-a3b --sessions 2 --reasoning-effort xhigh) ;;
+    qwen4-q8)
+      need=64
+      serve=(--model qwen4-35b-a3b-q8 --served-model-name qwen4-35b-a3b-q8 --sessions 2 --reasoning-effort xhigh) ;;
     nemo)
       need=76
       # Fail instead of silently streaming experts from the SSD when memory is short.

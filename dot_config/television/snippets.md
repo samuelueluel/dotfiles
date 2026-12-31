@@ -73,7 +73,8 @@
 - AI: Restart Lemonade (reload recipe/registry) | podman restart lemonade
 - AI: Gufo status | gufo status
 - AI: Gufo load NemoChonk Nano (smartest) | gufo ensure nemo
-- AI: Gufo load Qwen4-35B (small, fast) | gufo ensure qwen4
+- AI: Gufo load Qwen4-35B Q4 (small, fast) | gufo ensure qwen4
+- AI: Gufo load Qwen4-35B Q8 (closer to original, slower) | gufo ensure qwen4-q8
 - AI: Gufo load Flash-Next | gufo ensure flash
 - AI: Gufo stop (free memory) | gufo stop
 - AI: Gufo logs | gufo logs

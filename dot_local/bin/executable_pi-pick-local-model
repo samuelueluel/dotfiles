@@ -24,6 +24,7 @@ is_valid_model() {
     UD-Q4_K_XL|UD-IQ4_XS|\
     gufo/nemochonk-nano|\
     gufo/qwen4-35b-a3b|\
+    gufo/qwen4-35b-a3b-q8|\
     gufo/qwen3.8-flash-next)
       return 0
       ;;
@@ -61,6 +62,7 @@ export GUM_CHOOSE_HEADER_FOREGROUND="#DA9E8A"
 _registry=(
   "gufo-nemo|NemoChonk Nano 95B|UD-Q4_K_XL|gufo|gufo/nemochonk-nano"
   "gufo-qwen4|Qwen4 35B-A3B|UD-Q4_K_XL|gufo|gufo/qwen4-35b-a3b"
+  "gufo-qwen4-q8|Qwen4 35B-A3B|UD-Q8_K_XL|gufo|gufo/qwen4-35b-a3b-q8"
   "gufo-flash|Qwen3.8 Flash-Next|UD-Q4_K_XL|gufo|gufo/qwen3.8-flash-next"
   "flash38-next|Qwen3.8 Flash-Next|UD-Q4_K_XL|halo-vulkan|UD-Q4_K_XL"
   "flash38-iq4|Qwen3.8 Flash-Next|UD-IQ4_XS|halo-vulkan|UD-IQ4_XS"
