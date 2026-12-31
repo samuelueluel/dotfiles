@@ -1,5 +1,4 @@
 tap "ublue-os/tap"
-tap "anomalyco/tap"
 
 # CLI tools managed via Homebrew
 # Install with: brew bundle --global
