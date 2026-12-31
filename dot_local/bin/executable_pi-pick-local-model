@@ -3,7 +3,7 @@
 #
 # One grouped, single-column menu that always fits on one page. Rows are
 # grouped by engine. Two
-# engines exist: Halogen (halogen/* IDs) and Lemonade's halo-box Vulkan
+# engines exist: Gufo (gufo/* IDs) and Lemonade's halo-box Vulkan
 # llama.cpp (bare Lemonade model IDs).
 set -euo pipefail
 
@@ -22,12 +22,9 @@ EOF
 is_valid_model() {
   case "$1" in
     UD-Q4_K_XL|UD-IQ4_XS|\
-    halogen/halogen-qwen3.8-flash-next|\
-    halogen/halogen-qwen3.8-flash-next-ht43|\
-    halogen/halogen-qwen3.8-flash-next-iq4|\
-    halogen/halogen-qwen3.8-flash-next-q4xl|\
-    halogen/halogen-qwen4-35b-a3b|\
-    halogen/halogen-nemochonk-nano)
+    gufo/nemochonk-nano|\
+    gufo/qwen4-35b-a3b|\
+    gufo/qwen3.8-flash-next)
       return 0
       ;;
     *)
@@ -62,11 +59,9 @@ export GUM_CHOOSE_HEADER_FOREGROUND="#DA9E8A"
 
 # Row registry: key | base model | quant | engine | ID, grouped by engine.
 _registry=(
-  "halogen-nemo|NemoChonk Nano 95B|MXFP4|halogen|halogen/halogen-nemochonk-nano"
-  "halogen-qwen4|Qwen4 35B-A3B|HT5 (5-bit)|halogen|halogen/halogen-qwen4-35b-a3b"
-  "halogen-ht43|Halogen Flash-Next|HT43|halogen|halogen/halogen-qwen3.8-flash-next-ht43"
-  "halogen-iq4|Halogen Flash-Next|UD-IQ4_XS|halogen|halogen/halogen-qwen3.8-flash-next-iq4"
-  "halogen-q4xl|Halogen Flash-Next|UD-Q4_K_XL|halogen|halogen/halogen-qwen3.8-flash-next-q4xl"
+  "gufo-nemo|NemoChonk Nano 95B|UD-Q4_K_XL|gufo|gufo/nemochonk-nano"
+  "gufo-qwen4|Qwen4 35B-A3B|UD-Q4_K_XL|gufo|gufo/qwen4-35b-a3b"
+  "gufo-flash|Qwen3.8 Flash-Next|UD-Q4_K_XL|gufo|gufo/qwen3.8-flash-next"
   "flash38-next|Qwen3.8 Flash-Next|UD-Q4_K_XL|halo-vulkan|UD-Q4_K_XL"
   "flash38-iq4|Qwen3.8 Flash-Next|UD-IQ4_XS|halo-vulkan|UD-IQ4_XS"
 )
@@ -76,7 +71,7 @@ rows=()
 ids=()
 for entry in "${_registry[@]}"; do
   IFS='|' read -r key model quant engine id <<<"$entry"
-  (( canonical_only )) && [[ "$engine" == halogen ]] && continue
+  (( canonical_only )) && [[ "$engine" == gufo ]] && continue
   printf -v row '%-*s  %-*s  %-*s  %s' \
     "$W_KEY" "$key" "$W_MODEL" "$model" "$W_QUANT" "$quant" "$engine"
   rows+=("$row")

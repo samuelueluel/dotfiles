@@ -861,11 +861,11 @@ _pi_pick_local_model() {
   command pi-pick-local-model "$@"
 }
 
-_halogen_healthy() {
+_gufo_ready() {
   command -v curl >/dev/null 2>&1 || return 1
-  local api="${HALOGEN_API:-http://127.0.0.1:8731}"
+  local api="${GUFO_API:-http://127.0.0.1:8732}"
   api="${api%/}"
-  curl -fsS --max-time 2 "$api/health" >/dev/null 2>&1
+  curl -fsS --max-time 2 "$api/ready" >/dev/null 2>&1
 }
 
 # Resolve the thinking level recorded in a launch-time state file: the level
@@ -886,8 +886,8 @@ _pi_model_thinking() {
 
 _pi_cloud_model_scope() {
   local scope='openrouter-us/**:max,openrouter-ds/**:max,openrouter-us-max/**:max,openrouter-ds-max/**:max'
-  if _halogen_healthy; then
-    scope+=',halogen/halogen-qwen3.8-flash-next-ht43,halogen/halogen-qwen3.8-flash-next-iq4,halogen/halogen-qwen3.8-flash-next-q4xl,halogen/halogen-qwen4-35b-a3b,halogen/halogen-nemochonk-nano,halogen/halogen-qwen3.8-flash-next'
+  if _gufo_ready; then
+    scope+=',gufo/**'
   fi
   print -r -- "$scope"
 }
@@ -895,7 +895,7 @@ _pi_cloud_model_scope() {
 _pi_local_model_scope() {
   # Positive provider allowlist for the local launchers (pi, beta).
   # Add new provider families here when they should be available in local launchers.
-  local scope='halogen/**,local/**,openrouter-us/**,openrouter-ds/**,openrouter-us-max/**,openrouter-ds-max/**'
+  local scope='gufo/**,local/**,openrouter-us/**,openrouter-ds/**,openrouter-us-max/**,openrouter-ds-max/**'
   print -r -- "$scope"
 }
 
@@ -922,18 +922,13 @@ pi() {
   local model_id pi_model_id model_flag
   model_id=$(_pi_pick_local_model) || return 1
   case "$model_id" in
-    halogen/*)
-      local hal_variant="ht43"
-      [[ "$model_id" == *iq4* ]] && hal_variant="iq4"
-      [[ "$model_id" == *q4xl* ]] && hal_variant="q4xl"
-      [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
-      [[ "$model_id" == *nemochonk* ]] && hal_variant="nemo"
-      command halogen ensure "$hal_variant" || return 1
+    gufo/*)
+      command gufo ensure "${model_id#gufo/}" || return 1
       pi_model_id="$model_id"
       model_flag="$pi_model_id"
       ;;
     *)
-      command halogen stop 2>/dev/null || true
+      command gufo stop 2>/dev/null || true
       _lem_preload "$model_id" || return 1
       pi_model_id="$model_id"
       model_flag="local/$pi_model_id"
@@ -998,7 +993,7 @@ pihat() {
   # and Shift+Tab; per-model sampling via samplingParams.
   local model_flag="${PIHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214:max}"
   local _thinking="$(_pi_model_thinking "$model_flag")"
-  # Expose Halogen only while its engine-aware /health endpoint is ready.
+  # Expose Gufo only while its /ready endpoint reports a loaded model.
   local model_scope="$(_pi_cloud_model_scope)"
 
   local go
@@ -1065,18 +1060,13 @@ beta() {
   local model_id pi_model_id model_flag
   model_id=$(_pi_pick_local_model) || return 1
   case "$model_id" in
-    halogen/*)
-      local hal_variant="ht43"
-      [[ "$model_id" == *iq4* ]] && hal_variant="iq4"
-      [[ "$model_id" == *q4xl* ]] && hal_variant="q4xl"
-      [[ "$model_id" == *qwen4* ]] && hal_variant="qwen4"
-      [[ "$model_id" == *nemochonk* ]] && hal_variant="nemo"
-      command halogen ensure "$hal_variant" || return 1
+    gufo/*)
+      command gufo ensure "${model_id#gufo/}" || return 1
       pi_model_id="$model_id"
       model_flag="$pi_model_id"
       ;;
     *)
-      command halogen stop 2>/dev/null || true
+      command gufo stop 2>/dev/null || true
       _lem_preload "$model_id" || return 1
       pi_model_id="$model_id"
       model_flag="local/$pi_model_id"
@@ -1112,7 +1102,7 @@ betahat() {
   # and Shift+Tab; per-model sampling via samplingParams.
   local model_flag="${BETAHAT_MODEL:-openrouter-us/deepseek/deepseek-v4.1-flash-1214:max}"
   local _thinking="$(_pi_model_thinking "$model_flag")"
-  # Expose Halogen only while its engine-aware /health endpoint is ready.
+  # Expose Gufo only while its /ready endpoint reports a loaded model.
   local model_scope="$(_pi_cloud_model_scope)"
 
   local target="${1:-$PWD}" abs_target

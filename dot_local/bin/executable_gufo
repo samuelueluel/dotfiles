@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# Manage the Gufo inference server (https://github.com/gufo-org/gufo) beside
+# Lemonade: Qwen3.8 Flash-Next, Qwen4 35B-A3B, and NemoChonk Nano.
+# Serves an OpenAI-compatible API on loopback only. Manual lifecycle: no boot
+# start, no automatic restart, and no implicit image or weight downloads.
+set -euo pipefail
+
+GUFO_CONTAINER=${GUFO_CONTAINER:-gufo}
+GUFO_IMAGE=${GUFO_IMAGE:-ghcr.io/gufo-org/toolboxes/gufo-runtime:latest}
+GUFO_PORT=${GUFO_PORT:-8732}
+GUFO_API=${GUFO_API:-http://127.0.0.1:${GUFO_PORT}}
+GUFO_CONTEXT=${GUFO_CONTEXT:-262144}
+GUFO_HOME=${GUFO_HOME:-$HOME/.local/share/gufo}
+# Flash-Next shares its GGUF shards with Lemonade instead of keeping a second
+# 112 GB copy. Its drafter and projector are in $GUFO_HOME/models.
+GUFO_FLASH_MODELS=${GUFO_FLASH_MODELS:-$HOME/.local/share/containers/storage/volumes/lemonade26-v108-cache/_data/qwen3.8-flash-next}
+GUFO_EVICT_LEMONADE=${GUFO_EVICT_LEMONADE:-1}
+GUFO_LEMONADE_API=${GUFO_LEMONADE_API:-${LEM_API:-http://127.0.0.1:13305/api/v1}}
+GUFO_WAIT_TIMEOUT_S=${GUFO_WAIT_TIMEOUT_S:-300}
+
+FLASH_FIRST=UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf
+FLASH_EXTRAS=flash-next-dflash2
+FLASH_DFLASH=Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+FLASH_MTP=mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+
+usage() {
+  cat <<'EOF'
+Usage:
+  gufo start  [flash|qwen4|nemo] [DRAFTER]  Start the server without waiting
+  gufo ensure [flash|qwen4|nemo] [DRAFTER]  Start it if needed and wait until ready
+  gufo status | stop | logs [podman logs options]
+  gufo model install ID                     Download weights (also: model list, verify, update)
+  gufo COMMAND...                           Any other Gufo command, offline (e.g. diagnose)
+
+DRAFTER is dflash2, mtp, or off. Defaults: dflash2 for flash and qwen4, mtp for nemo.
+Served model names (also accepted as variants): qwen3.8-flash-next, qwen4-35b-a3b, nemochonk-nano.
+Only one model runs at a time. Starting one unloads Lemonade's chat model.
+EOF
+}
+
+die() { printf 'gufo: %s\n' "$*" >&2; exit 1; }
+say() { printf 'gufo: %s\n' "$*" >&2; }
+
+# label=disable: SELinux otherwise blocks mapping /dev/kfd (container_device_t
+# does not help). It applies to this container only.
+# seccomp=unconfined: Gufo pins GPU memory through io_uring.
+gpu_args=(
+  --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups
+  --device /dev/kfd --device /dev/dri --ulimit memlock=-1:-1
+  --security-opt label=disable --security-opt seccomp=unconfined
+  --security-opt no-new-privileges --cap-drop=all
+)
+
+container_state() { podman inspect --format '{{.State.Status}}' "$GUFO_CONTAINER" 2>/dev/null || true; }
+container_label() { podman inspect --format "{{index .Config.Labels \"$1\"}}" "$GUFO_CONTAINER" 2>/dev/null || true; }
+ready() { curl -fsS --max-time 3 "${GUFO_API%/}/ready" 2>/dev/null; }
+
+resolve_variant() {
+  case "${1:-}" in
+    flash|qwen3.8-flash-next) echo flash ;;
+    qwen4|qwen4-35b-a3b)      echo qwen4 ;;
+    nemo|nemochonk-nano)      echo nemo ;;
+    "")
+      if [[ -t 0 && -t 2 ]] && command -v gum >/dev/null 2>&1; then
+        local pick
+        pick=$(gum choose --header "gufo model" --height 3 \
+          "nemo    NemoChonk Nano 95B" "qwen4   Qwen4 35B-A3B" "flash   Qwen3.8 Flash-Next") || return 1
+        echo "${pick%% *}"
+      else
+        echo flash
+      fi ;;
+    *) die "unknown model: $1 (use flash, qwen4, or nemo)" ;;
+  esac
+}
+
+evict_lemonade() {
+  [[ "$GUFO_EVICT_LEMONADE" == 0 ]] && return 0
+  [[ "$(podman inspect --format '{{.State.Status}}' lemonade 2>/dev/null || true)" == running ]] || return 0
+  local list='import json,sys
+for m in json.load(sys.stdin)["all_models_loaded"]:
+    if m.get("type") == "llm": print(m["model_name"])'
+  local names name i
+  for ((i = 0; i < 120; i++)); do
+    names=$(curl -fsS --max-time 5 "${GUFO_LEMONADE_API%/}/health" | python3 -c "$list") \
+      || die "cannot read Lemonade's loaded models; stop it or set GUFO_EVICT_LEMONADE=0"
+    [[ -n "$names" ]] || return 0
+    if ((i == 0)); then
+      while IFS= read -r name; do
+        say "unloading Lemonade model $name"
+        curl -fsS --max-time 60 -X POST "${GUFO_LEMONADE_API%/}/unload" -H 'Content-Type: application/json' \
+          -d "$(python3 -c 'import json,sys; print(json.dumps({"model_name": sys.argv[1]}))' "$name")" >/dev/null \
+          || die "could not unload Lemonade model $name"
+      done <<<"$names"
+    fi
+    sleep 1
+  done
+  die "Lemonade did not unload its chat model within 120 s"
+}
+
+# Freed GPU memory returns a few seconds after the previous model stops.
+wait_for_memory() {
+  local need=$1 free i
+  for ((i = 0; i < 45; i++)); do
+    free=$(( $(awk '/^MemAvailable/{print $2}' /proc/meminfo) / 1048576 ))
+    ((free >= need)) && return 0
+    sleep 1
+  done
+  die "only ${free} GiB of memory is available and this model needs about ${need}"
+}
+
+start_server() {
+  local variant drafter state need
+  variant=$(resolve_variant "${1:-}") || return 1
+  drafter=${2:-}
+  [[ -n "$drafter" ]] || { [[ "$variant" == nemo ]] && drafter=mtp || drafter=dflash2; }
+  case "$variant:$drafter" in
+    flash:dflash2|flash:mtp|flash:off|qwen4:dflash2|qwen4:mtp|qwen4:off|nemo:mtp|nemo:off) ;;
+    *) die "$variant does not support the drafter '$drafter'" ;;
+  esac
+
+  state=$(container_state)
+  if [[ "$state" == running && "$(container_label gufo.variant)" == "$variant" \
+        && "$(container_label gufo.drafter)" == "$drafter" ]]; then
+    say "$variant is already running (drafter $drafter)"
+    return 0
+  fi
+
+  podman image exists "$GUFO_IMAGE" || die "image is not present: $GUFO_IMAGE (run: sjust gufo-server)"
+
+  # Sampling defaults are the model's own; Pi sends its values with each request.
+  local -a volumes=(--volume "$GUFO_HOME/models:/home/gufo/.local/share/gufo/models:ro") serve
+  local models=/home/gufo/.local/share/gufo/models
+  case "$variant" in
+    flash)
+      need=96
+      local f
+      for f in "$GUFO_FLASH_MODELS/$FLASH_FIRST" "$GUFO_HOME/models/$FLASH_EXTRAS/$FLASH_DFLASH" \
+               "$GUFO_HOME/models/$FLASH_EXTRAS/mmproj-BF16.gguf"; do
+        [[ -f "$f" ]] || die "file missing: $f"
+      done
+      volumes+=(--volume "$GUFO_FLASH_MODELS:/flash:ro")
+      serve=(--model "/flash/$FLASH_FIRST" --served-model-name qwen3.8-flash-next --sessions 1
+             --mmproj "$models/$FLASH_EXTRAS/mmproj-BF16.gguf" --reasoning-effort xhigh)
+      case "$drafter" in
+        dflash2) serve+=(--dflash-model "$models/$FLASH_EXTRAS/$FLASH_DFLASH") ;;
+        mtp)     serve+=(--mtp-model "/flash/$FLASH_MTP") ;;
+      esac ;;
+    qwen4)
+      need=48
+      serve=(--model qwen4-35b-a3b-q4 --served-model-name qwen4-35b-a3b --sessions 2 --reasoning-effort xhigh) ;;
+    nemo)
+      need=76
+      # Fail instead of silently streaming experts from the SSD when memory is short.
+      serve=(--model nemochonk-nano-95b-a7b-q4 --served-model-name nemochonk-nano --sessions 2
+             --reasoning-effort max --stream-experts=false) ;;
+  esac
+  serve+=(--speculative "$drafter" --context "$GUFO_CONTEXT" --no-download)
+
+  if [[ -n "$state" ]]; then
+    [[ "$state" == running ]] && say "stopping $(container_label gufo.variant)" \
+      && podman stop --time 30 "$GUFO_CONTAINER" >/dev/null
+    podman rm "$GUFO_CONTAINER" >/dev/null
+  fi
+  evict_lemonade
+  wait_for_memory "$need"
+  say "starting $variant (drafter $drafter)"
+  podman run --detach --name "$GUFO_CONTAINER" --restart=no "${gpu_args[@]}" \
+    --label "gufo.variant=$variant" --label "gufo.drafter=$drafter" \
+    --publish "127.0.0.1:${GUFO_PORT}:8080" "${volumes[@]}" \
+    "$GUFO_IMAGE" gufo serve --host 0.0.0.0 --port 8080 llm "${serve[@]}" >/dev/null
+}
+
+wait_ready() {
+  local i
+  for ((i = 0; i < GUFO_WAIT_TIMEOUT_S; i++)); do
+    ready >/dev/null && { say "ready at ${GUFO_API%/}/v1"; return 0; }
+    if [[ "$(container_state)" != running ]]; then
+      podman logs --tail 25 "$GUFO_CONTAINER" >&2 || true
+      die "the server stopped while loading"
+    fi
+    sleep 1
+  done
+  die "not ready after ${GUFO_WAIT_TIMEOUT_S}s; see: gufo logs"
+}
+
+case "${1:-}" in
+  start)  shift; start_server "$@" ;;
+  ensure) shift; start_server "$@"; wait_ready ;;
+  status)
+    state=$(container_state)
+    [[ -n "$state" ]] || { echo "gufo: not running (no container)"; exit 1; }
+    printf 'gufo: %s (%s, drafter %s)\n' "$state" "$(container_label gufo.variant)" "$(container_label gufo.drafter)"
+    [[ "$state" == running ]] || exit 1
+    ready && echo || { echo "gufo: still loading"; exit 1; } ;;
+  stop)
+    [[ "$(container_state)" == running ]] || { echo "gufo: not running"; exit 0; }
+    podman stop --time 30 "$GUFO_CONTAINER" ;;
+  logs)
+    shift
+    (($#)) || set -- --tail 100
+    podman logs "$@" "$GUFO_CONTAINER" ;;
+  ""|-h|--help|help) usage ;;
+  model)
+    mkdir -p "$GUFO_HOME/models"
+    exec podman run --rm --userns=keep-id:uid=1000,gid=1000 --cap-drop=all \
+      --security-opt no-new-privileges --security-opt label=disable \
+      --volume "$GUFO_HOME:/home/gufo/.local/share/gufo" "$GUFO_IMAGE" gufo "$@" ;;
+  *) exec podman run --rm --network none "${gpu_args[@]}" "$GUFO_IMAGE" gufo "$@" ;;
+esac

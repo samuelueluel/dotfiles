@@ -125,7 +125,8 @@ def parse_session_meta(file_path):
 
 # Title markers match the launchers' terminal-title symbols.
 AGENT_MARKERS = {"claude": "ĉ", "pi": "π", "pihat": "π̂", "cf": "π̂", "beta": "β", "betahat": "β̂"}
-LOCAL_PROVIDERS = {"local", "halogen", "strix"}
+# halogen and strix are retired; they still mark old sessions as local.
+LOCAL_PROVIDERS = {"local", "gufo", "halogen", "strix"}
 
 
 def agent_marker(meta):

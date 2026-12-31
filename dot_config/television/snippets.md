@@ -71,14 +71,15 @@
 - AI: Lemonade unload all models | lem-unload
 - AI: Lemonade logs (downloads / activity) | podman logs --tail 20 lemonade
 - AI: Restart Lemonade (reload recipe/registry) | podman restart lemonade
-- AI: Halogen status | halogen status
-- AI: Halogen start | halogen start
-- AI: Halogen ensure (wait for health) | halogen ensure
-- AI: Halogen load Qwen4-35B (small, fast) | halogen ensure qwen4
-- AI: Halogen load Flash-Next HT43 | halogen ensure ht43
-- AI: Halogen load NemoChonk Nano (smartest) | halogen ensure nemo
-- AI: Halogen load Flash-Next full size | halogen ensure q4xl
-- AI: Halogen stop | halogen stop
+- AI: Gufo status | gufo status
+- AI: Gufo load NemoChonk Nano (smartest) | gufo ensure nemo
+- AI: Gufo load Qwen4-35B (small, fast) | gufo ensure qwen4
+- AI: Gufo load Flash-Next | gufo ensure flash
+- AI: Gufo stop (free memory) | gufo stop
+- AI: Gufo logs | gufo logs
+- AI: Gufo check GPU access | gufo diagnose
+- AI: Gufo list models | gufo model list
+- AI: Gufo update server image | sjust gufo-server
 
 - AI: Embedder/reranker status (load on demand) | systemctl --user status lemonade-embed-proxy.service
 - AI: Unload embedder | stop-embedder

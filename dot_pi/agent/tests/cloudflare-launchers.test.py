@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
     mock = root / 'pi'
     mock.write_text('#!/bin/sh\nprintf "%s\\0" "$@" > "$CAPTURE"\nprintf "%s" "$PI_MCP_CONFIG_MODE" > "$MODE_CAPTURE"\n')
     mock.chmod(0o755)
-    for name in ('halogen',):
+    for name in ('gufo',):
         p = root / name
         p.write_text('#!/bin/sh\nexit 0\n')
         p.chmod(0o755)

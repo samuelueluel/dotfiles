@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""HTTP benchmark adapter for Halogen using the LLM-Bench PP/TG protocol.
+"""HTTP benchmark adapter for Gufo using the LLM-Bench PP/TG protocol.
 
-This is deliberately separate from llm-bench: llm-bench manages Lemonade and
-reads llama.cpp/Prometheus timings. Halogen exposes a different API and emits
-its serving ledger through container logs.
+This is deliberately separate from llm-bench, which manages Lemonade. Gufo
+returns llama.cpp-style timings with each response, so no log parsing is needed.
 
-The benchmark uses a fresh system nonce for every measured task/depth/repetition/
-drafter cell. At deep depths, one fill request builds the context and one target
-request measures the new PP≈2048 suffix plus TG=182. The target request must
-show the expected cache hit; otherwise the cell is rejected.
+The drafter is a server setting: start the server with the one to measure, for
+example `gufo ensure flash off`, then run this script. Every task/depth/repetition
+uses a fresh system nonce. At deep depths, one fill request builds the context and
+one target request measures the new PP≈2048 suffix plus TG=182. The target request
+must show the expected cache hit; otherwise the cell is rejected.
 """
 from __future__ import annotations
 
@@ -31,29 +31,19 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-SCRIPT_VERSION = "0.2"
-DEFAULT_API = os.environ.get("HALOGEN_API", "http://127.0.0.1:8731")
-DEFAULT_CONTAINER = os.environ.get("HALOGEN_API_CTR", "halogen")
+SCRIPT_VERSION = "1.0"
+DEFAULT_API = os.environ.get("GUFO_API", "http://127.0.0.1:8732")
+DEFAULT_CONTAINER = os.environ.get("GUFO_CONTAINER", "gufo")
 DEFAULT_OUTDIR = Path.home() / ".local/share/ramalama/benchmarks"
 PP_TARGET = 2048
 TG_TARGET = 182
-
-LEDGER_RE = re.compile(
-    r"serve_api:\s+(?P<kind>\w+)\s+(?P<tokens>\d+)\s+tok in\s+"
-    r"(?P<decode_s>[\d.]+)s\s+=\s+(?P<rate>n/a|[\d.]+)(?:\s+t/s)?"
-    r"(?:\s+\|\s+(?P<rounds>\d+)\s+rounds,\s+"
-    r"commit\s+(?P<commit>[\d.]+)/round)?\s+\|\s+prompt\s+"
-    r"(?P<prompt>\d+)(?:\s+\((?P<cached>\d+)\s+cached(?:,\s+[\d.]+%)?\))?,\s+"
-    r"prefill\s+(?P<prefill>[\d.]+)s"
-)
-
 
 def load_protocol_text() -> dict[str, str]:
     """Reuse the deployed LLM-Bench task text without modifying that tool."""
     source = Path(os.environ.get("LLM_BENCH_SOURCE", str(Path.home() / ".local/bin/llm-bench")))
     if not source.exists():
         raise RuntimeError(f"LLM-Bench source not found: {source}")
-    values = runpy.run_path(str(source), run_name="halogen_llm_bench_protocol")
+    values = runpy.run_path(str(source), run_name="gufo_llm_bench_protocol")
     try:
         return {
             "prose": str(values["TASK_INSTRUCTIONS"]["prose"]),
@@ -65,7 +55,7 @@ def load_protocol_text() -> dict[str, str]:
 
 def load_protocol_seeds() -> dict[str, str]:
     source = Path(os.environ.get("LLM_BENCH_SOURCE", str(Path.home() / ".local/bin/llm-bench")))
-    values = runpy.run_path(str(source), run_name="halogen_llm_bench_protocol_seeds")
+    values = runpy.run_path(str(source), run_name="gufo_llm_bench_protocol_seeds")
     try:
         return {
             "prose": str(values["FILLER_SEEDS"]["prose"]),
@@ -171,80 +161,48 @@ def json_request(url: str, payload: dict[str, Any] | None, timeout: float) -> di
     return value
 
 
-def health(api: str) -> dict[str, Any]:
-    return json_request(api.rstrip("/") + "/health", None, 15)
+def wait_ready(api: str, timeout: float) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    error = ""
+    while time.monotonic() < deadline:
+        try:
+            return json_request(api.rstrip("/") + "/ready", None, 15)
+        except BenchError as exc:
+            error = str(exc)
+        time.sleep(0.5)
+    raise BenchError(f"Gufo is not ready: {error}")
 
 
-def ledger_entries(container: str) -> list[dict[str, Any]]:
+def container_label(container: str, name: str) -> str:
     result = subprocess.run(
-        ["podman", "logs", "--tail", "4000", container],
-        capture_output=True,
-        text=True,
-        check=False,
+        ["podman", "inspect", "--format", f'{{{{index .Config.Labels "{name}"}}}}', container],
+        capture_output=True, text=True, check=False,
     )
-    entries: list[dict[str, Any]] = []
-    for line in (result.stdout + result.stderr).splitlines():
-        match = LEDGER_RE.search(line)
-        if not match:
-            continue
-        item = match.groupdict()
-        entries.append(
-            {
-                "kind": item["kind"],
-                "tokens": int(item["tokens"]),
-                "decode_s": float(item["decode_s"]),
-                "rate": None if item["rate"] == "n/a" else float(item["rate"]),
-                "rounds": int(item["rounds"]) if item["rounds"] else None,
-                "commit": float(item["commit"]) if item["commit"] else None,
-                "prompt_total": int(item["prompt"]),
-                "cached": int(item["cached"] or 0),
-                "prefill_s": float(item["prefill"]),
-            }
-        )
-    return entries
+    return result.stdout.strip() or "unknown"
 
 
-def wait_idle(api: str, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    last: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        last = health(api)
-        if last.get("status") != "ok":
-            raise BenchError(f"Halogen is not healthy: {last}")
-        if not int(last.get("in_flight") or 0) and not int(last.get("queued") or 0):
-            return last
-        time.sleep(0.25)
-    raise BenchError(f"Halogen did not become idle: {last}")
+def timing_entry(response: dict[str, Any]) -> dict[str, Any]:
+    t = response.get("timings")
+    if not isinstance(t, dict):
+        raise BenchError("response has no timings")
+    new, cached, rounds = int(t["prompt_n"]), int(t.get("cache_n") or 0), t.get("draft_rounds")
+    return {
+        "tokens": int(t["predicted_n"]),
+        "decode_s": float(t["predicted_ms"]) / 1000,
+        "rate": float(t["predicted_per_second"]) if t.get("predicted_per_second") else None,
+        "commit": t["predicted_n"] / rounds if rounds else None,
+        "prompt_total": new + cached,
+        "cached": cached,
+        "prefill_s": float(t["prompt_ms"]) / 1000,
+    }
 
 
-def wait_ledger(container: str, before: int, expected_kind: str, timeout: float) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        entries = ledger_entries(container)
-        if len(entries) > before:
-            new = entries[before:]
-            if len(new) != 1:
-                raise BenchError(
-                    f"unrelated or concurrent Halogen traffic detected: {len(new)} ledger lines"
-                )
-            entry = new[0]
-            if entry["kind"] != expected_kind:
-                raise BenchError(
-                    f"expected {expected_kind} ledger entry, got {entry['kind']}; "
-                    "another request may have used Halogen"
-                )
-            return entry
-        time.sleep(0.05)
-    raise BenchError("timed out waiting for Halogen's serving ledger")
-
-
-def system_for(nonce: str, effort: str) -> str:
+def system_for(nonce: str) -> str:
     return (
         f"Cell nonce: {nonce}\n"
         "You are a local throughput benchmark target. Follow the task request directly. "
         "Do not emit chain-of-thought or hidden reasoning; provide only the requested answer content. "
-        "The benchmark records server timings, not answer quality.\n"
-        f"Reasoning effort request: {effort}."
+        "The benchmark records server timings, not answer quality."
     )
 
 
@@ -253,7 +211,6 @@ def make_body(
     system: str,
     messages: list[dict[str, str]],
     max_tokens: int,
-    drafter: str,
     args: argparse.Namespace,
     seed: int,
 ) -> dict[str, Any]:
@@ -261,9 +218,7 @@ def make_body(
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
         "max_tokens": max_tokens,
-        "enable_thinking": False,
-        "reasoning_effort": "none" if args.effort in ("off", "none") else args.effort,
-        "drafter": drafter,
+        "reasoning_effort": "none",  # NemoChonk cannot turn thinking off and uses low
         "temperature": args.temperature,
         "top_p": args.top_p,
         "top_k": args.top_k,
@@ -273,23 +228,13 @@ def make_body(
     }
 
 
-def request(
-    api: str,
-    container: str,
-    body: dict[str, Any],
-    expected_kind: str,
-    timeout: float,
-) -> tuple[dict[str, Any], dict[str, Any], float]:
-    wait_idle(api, timeout=min(120.0, timeout))
-    before = len(ledger_entries(container))
+def request(api: str, body: dict[str, Any], timeout: float) -> tuple[dict[str, Any], dict[str, Any], float]:
     started = time.monotonic()
     response = json_request(api.rstrip("/") + "/v1/chat/completions", body, timeout)
-    wall = time.monotonic() - started
-    entry = wait_ledger(container, before, expected_kind, timeout=min(120.0, timeout))
-    return response, entry, wall
+    return response, timing_entry(response), time.monotonic() - started
 
 
-def calibrate(api: str, container: str, model: str, task: str, args: argparse.Namespace) -> dict[str, float]:
+def calibrate(api: str, model: str, task: str, args: argparse.Namespace) -> dict[str, float]:
     seed = args.seed
     one_user = "x"
     long_user = "x " + FILLER_SEEDS[task] * 20
@@ -298,14 +243,13 @@ def calibrate(api: str, container: str, model: str, task: str, args: argparse.Na
         nonce = f"calibration-{task}-{index}-{uuid.uuid4().hex}"
         body = make_body(
             model,
-            system_for(nonce, args.effort),
+            system_for(nonce),
             [{"role": "user", "content": user}],
             1,
-            "serial",
             args,
             seed + index,
         )
-        response, entry, _ = request(api, container, body, "batch", args.request_timeout)
+        response, entry, _ = request(api, body, args.request_timeout)
         total = int((response.get("usage") or {}).get("prompt_tokens") or entry["prompt_total"])
         values.append((len(user), total))
     delta_chars = max(1, values[1][0] - values[0][0])
@@ -331,7 +275,6 @@ def usage_tokens(response: dict[str, Any], fallback: int) -> int:
 
 def cell(
     api: str,
-    container: str,
     model: str,
     task: str,
     depth: int,
@@ -341,11 +284,10 @@ def cell(
     estimate: dict[str, float],
 ) -> dict[str, Any]:
     nonce = f"{task}-d{depth}-r{rep}-{drafter}-{uuid.uuid4().hex}"
-    system = system_for(nonce, args.effort)
+    system = system_for(nonce)
     fill: dict[str, Any] | None = None
     prior: list[dict[str, str]] = []
-    kind = "batch" if drafter == "serial" else drafter
-    seed = args.seed + rep * 10000 + depth + (0 if task == "prose" else 1000) + (0 if drafter == "serial" else 5000)
+    seed = args.seed + rep * 10000 + depth + (0 if task == "prose" else 1000)
 
     if depth > 0:
         fill_user_tokens = max(1, int(depth - estimate["base_prompt_tokens"] + 1))
@@ -360,12 +302,11 @@ def cell(
             system,
             [{"role": "user", "content": filler}],
             1,
-            drafter,
             args,
             seed,
         )
         fill_response, fill_entry, fill_wall = request(
-            api, container, fill_body, kind, args.request_timeout
+            api, fill_body, args.request_timeout
         )
         fill_total = usage_tokens(fill_response, fill_entry["prompt_total"])
         fill_message = ((fill_response.get("choices") or [{}])[0].get("message") or {})
@@ -399,12 +340,11 @@ def cell(
         system,
         [*prior, {"role": "user", "content": target}],
         TG_TARGET,
-        drafter,
         args,
         seed + 1,
     )
     target_response, target_entry, target_wall = request(
-        api, container, target_body, kind, args.request_timeout
+        api, target_body, args.request_timeout
     )
     completion = int(((target_response.get("usage") or {}).get("completion_tokens") or target_entry["tokens"]))
     choice = (target_response.get("choices") or [{}])[0]
@@ -451,7 +391,7 @@ def cell(
 def metadata(api: str, model: str, health_doc: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     source = Path(os.environ.get("LLM_BENCH_SOURCE", str(Path.home() / ".local/bin/llm-bench")))
     return {
-        "script": "halogen-llm-bench",
+        "script": "gufo-llm-bench",
         "script_version": SCRIPT_VERSION,
         "started": now_iso(),
         "api": api,
@@ -520,7 +460,7 @@ def markdown(report: dict[str, Any], summaries: list[dict[str, Any]]) -> str:
     p = report["protocol"]
     s = report["sampling"]
     lines = [
-        "# Halogen LLM benchmark",
+        "# Gufo LLM benchmark",
         "",
         f"- Started: `{report['started']}`",
         f"- Finished: `{report.get('finished', 'unknown')}`",
@@ -530,7 +470,7 @@ def markdown(report: dict[str, Any], summaries: list[dict[str, Any]]) -> str:
         f"- Tasks: `{', '.join(p['tasks'])}` · depths `{','.join('d'+str(x) for x in p['depths'])}`",
         f"- Sampling: temperature `{s['temperature']}`, top_p `{s['top_p']}`, top_k `{s['top_k']}`, min_p `{s['min_p']}`",
         "- Cache: fresh system nonce per measured cell; d0 requires no cache; deep rows require ≥90% fill-prefix cache reuse.",
-        "- Timing: Halogen serving ledger from container logs; PP is new uncached prompt tokens / prefill time; TG is engine decode rate.",
+        "- Timing: server timings returned with each response; PP is new uncached prompt tokens / prefill time; TG is engine decode rate.",
         "- TG semantics: `max_tokens=182` is a cap; natural stops are retained and their actual completion lengths are shown.",
         "",
         "| Task | Depth | Drafter | Runs | PP t/s mean | PP median | TG t/s mean | TG median | TG tokens |",
@@ -554,15 +494,13 @@ def markdown(report: dict[str, Any], summaries: list[dict[str, Any]]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Halogen HTTP adapter for the PP2048/TG182 LLM-Bench protocol")
+    parser = argparse.ArgumentParser(description="Gufo HTTP adapter for the PP2048/TG182 LLM-Bench protocol")
     parser.add_argument("--api", default=DEFAULT_API)
     parser.add_argument("--container", default=DEFAULT_CONTAINER)
-    parser.add_argument("--model", default="halogen-qwen3.8-flash-next")
+    parser.add_argument("--model", default=None, help="served model name (default: the running one)")
     parser.add_argument("--tasks", default="both")
     parser.add_argument("--depths", type=parse_depths, default=parse_depths("0,30k,60k"))
     parser.add_argument("--runs", type=int, default=2)
-    parser.add_argument("--drafters", default="serial,mtp")
-    parser.add_argument("--effort", default="low")
     parser.add_argument(
         "--temperature",
         type=float,
@@ -581,29 +519,26 @@ def main() -> int:
     args = parser.parse_args()
     args.tasks = parse_tasks(args.tasks)
     args.depths = list(args.depths)
-    drafters = [x.strip() for x in args.drafters.split(",") if x.strip()]
-    if not drafters:
-        raise SystemExit("at least one drafter is required")
     if args.runs < 1:
         raise SystemExit("--runs must be positive")
 
     try:
-        start_health = wait_idle(args.api, 60)
-        if start_health.get("model") != args.model:
-            raise BenchError(f"Halogen model is {start_health.get('model')!r}, expected {args.model!r}")
-        available = set(start_health.get("drafters_available") or [])
-        missing = [x for x in drafters if x not in available]
-        if missing:
-            raise BenchError(f"requested drafters unavailable: {missing}; available={sorted(available)}")
+        start_health = wait_ready(args.api, 60)
+        served = json_request(args.api.rstrip("/") + "/v1/models", None, 15)["data"]
+        names = [m["id"] for m in served]
+        args.model = args.model or names[0]
+        if args.model not in names:
+            raise BenchError(f"Gufo serves {names}, expected {args.model!r}")
+        drafter = container_label(args.container, "gufo.drafter")
         report = metadata(args.api, args.model, start_health, args)
-        report["drafters"] = drafters
+        report["drafter"] = drafter
         report["warm_state"] = "already-ready container; cold start excluded"
         json_path: Path | None = None
         md_path: Path | None = None
         if not args.no_save:
             args.outdir.mkdir(parents=True, exist_ok=True)
             stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%dT%H-%M-%S%z")
-            stem = args.outdir / f"{stamp}_halogen-llm-bench"
+            stem = args.outdir / f"{stamp}_gufo-llm-bench"
             json_path = stem.with_suffix(".json")
             md_path = stem.with_suffix(".md")
             report["output_json"] = str(json_path)
@@ -623,36 +558,35 @@ def main() -> int:
         estimates = {}
         for task in args.tasks:
             print(f"calibrating {task} prompt size", flush=True)
-            estimates[task] = calibrate(args.api, args.container, args.model, task, args)
+            estimates[task] = calibrate(args.api, args.model, task, args)
             print(f"  {task}: {estimates[task]}", flush=True)
 
         for task in args.tasks:
             for depth in args.depths:
                 for rep in range(args.runs):
-                    for drafter in drafters:
-                        print(f"{task} d{depth} r{rep + 1}/{args.runs} {drafter}", flush=True)
-                        try:
-                            row = cell(
-                                args.api, args.container, args.model, task, depth, rep,
-                                drafter, args, estimates[task],
-                            )
-                            report["cells"].append(row)
-                            checkpoint()
-                            target = row["target"]
-                            print(
-                                f"  PP {target['prefill_tps']:.1f} t/s · TG "
-                                f"{target['decode_tps'] if target['decode_tps'] is not None else 'n/a'} t/s · "
-                                f"{target['completion_tokens']}/{target['max_tokens']} tokens "
-                                f"({target['finish_reason']}) · prompt "
-                                f"{target['prompt_total_tokens']} ({target['cached_tokens']} cached)",
-                                flush=True,
-                            )
-                        except BenchError as exc:
-                            message = f"{task} d{depth} r{rep + 1} {drafter}: {exc}"
-                            report["errors"].append(message)
-                            checkpoint()
-                            print(f"  ERROR: {exc}", file=sys.stderr, flush=True)
-                            raise
+                    print(f"{task} d{depth} r{rep + 1}/{args.runs} {drafter}", flush=True)
+                    try:
+                        row = cell(
+                            args.api, args.model, task, depth, rep,
+                            drafter, args, estimates[task],
+                        )
+                        report["cells"].append(row)
+                        checkpoint()
+                        target = row["target"]
+                        print(
+                            f"  PP {target['prefill_tps']:.1f} t/s · TG "
+                            f"{target['decode_tps'] if target['decode_tps'] is not None else 'n/a'} t/s · "
+                            f"{target['completion_tokens']}/{target['max_tokens']} tokens "
+                            f"({target['finish_reason']}) · prompt "
+                            f"{target['prompt_total_tokens']} ({target['cached_tokens']} cached)",
+                            flush=True,
+                        )
+                    except BenchError as exc:
+                        message = f"{task} d{depth} r{rep + 1} {drafter}: {exc}"
+                        report["errors"].append(message)
+                        checkpoint()
+                        print(f"  ERROR: {exc}", file=sys.stderr, flush=True)
+                        raise
 
         checkpoint()
         text = markdown(report, report["summaries"])
@@ -664,7 +598,7 @@ def main() -> int:
             print(text)
         return 0
     except BenchError as exc:
-        print(f"halogen-llm-bench: {exc}", file=sys.stderr)
+        print(f"gufo-llm-bench: {exc}", file=sys.stderr)
         return 1
 
 

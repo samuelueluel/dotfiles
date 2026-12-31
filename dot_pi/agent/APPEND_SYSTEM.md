@@ -8,7 +8,7 @@ Samuel is a US-based PhD economist working in applied empirical economics, espec
 - Hardware: HP ZBook Ultra G1a 14", Ryzen AI MAX+ PRO 395, Radeon 8060S, 125 GiB unified RAM.
 - Desktop: Niri on Wayland, zsh, and Ghostty.
 - Main tools include Zed, Yazi, Zen Browser, Obsidian, Dropbox, Zotero, Stata, MPD, and rmpc.
-- `pi` and `beta` run local models, mainly through Halogen; Lemonade serves the other GGUF models, the embedder, and the reranker. `pihat` and `betahat` default to cloud models.
+- `pi` and `beta` run local models, mainly through Gufo; Lemonade serves the other GGUF models, the embedder, and the reranker. `pihat` and `betahat` default to cloud models.
 - `pi` and `pihat` start with Stata disabled: no Stata MCP connection, tool schemas, or Stata skills are loaded. In an unsandboxed interactive session, only Samuel may enable the dormant server with `/mcp enable stata` followed by `/reload`; the agent must never enable or disable MCP servers. Sandboxed `pi`/`pihat` sessions do not mount Stata. Otherwise, use `beta` or `betahat` for Stata execution and empirical data work.
 
 ## Routing

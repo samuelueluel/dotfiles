@@ -4,7 +4,7 @@ set -euo pipefail
 
 MODEL_PICKER="${PI_LOCAL_MODEL_PICKER:-$HOME/.local/bin/pi-pick-local-model}"
 MODEL_LOADER="${PI_LOCAL_MODEL_LOADER:-$HOME/.local/bin/lem-load-model}"
-HALOGEN="${PI_HALOGEN:-$HOME/.local/bin/halogen}"
+GUFO="${PI_GUFO:-$HOME/.local/bin/gufo}"
 
 # Detached tmux launchers do not source .zshrc; keep every gum menu on the
 # same New Mexico palette as ordinary pi/beta.
@@ -29,17 +29,12 @@ model_id=$("$MODEL_PICKER") || exit 1
 # Start the model on its own engine, exactly as the ordinary pi command does.
 # No cloud model is a fallback.
 case "$model_id" in
-  halogen/*)
-    hal_variant=ht43
-    [[ "$model_id" == *iq4* ]] && hal_variant=iq4
-    [[ "$model_id" == *q4xl* ]] && hal_variant=q4xl
-    [[ "$model_id" == *qwen4* ]] && hal_variant=qwen4
-    [[ "$model_id" == *nemochonk* ]] && hal_variant=nemo
-    "$HALOGEN" ensure "$hal_variant"
+  gufo/*)
+    "$GUFO" ensure "${model_id#gufo/}"
     model_flag="$model_id"
     ;;
   *)
-    "$HALOGEN" stop 2>/dev/null || true
+    "$GUFO" stop 2>/dev/null || true
     "$MODEL_LOADER" "$model_id"
     model_flag="local/$model_id"
     ;;

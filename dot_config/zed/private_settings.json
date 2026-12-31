@@ -58,7 +58,7 @@
     "inline_assistant_use_streaming_tools": false
   },
   // Local Lemonade :13305 — for inline assist, agent panel, git commit messages, etc.
-  // A request loads the model if it is not resident (~65 s, ~90 GB), so stop Halogen first.
+  // A request loads the model if it is not resident (~65 s, ~90 GB), so run `gufo stop` first.
   // API key: set LEMONADE_LOCAL_API_KEY=dummy in your environment (or zed won't connect)
   "language_models": {
     "openai_compatible": {

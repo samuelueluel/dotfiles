@@ -225,8 +225,8 @@
         }
       ]
     },
-    "halogen": {
-      "baseUrl": "http://127.0.0.1:8731/v1",
+    "gufo": {
+      "baseUrl": "http://127.0.0.1:8732/v1",
       "api": "openai-completions",
       "apiKey": "dummy",
       "compat": {
@@ -235,8 +235,8 @@
       },
       "models": [
         {
-          "id": "halogen-nemochonk-nano",
-          "name": "Halogen | NemoChonk Nano 95B-A7B (MXFP4)",
+          "id": "nemochonk-nano",
+          "name": "Gufo | NemoChonk Nano 95B-A7B (Q4)",
           "reasoning": true,
           "input": [
             "text",
@@ -250,7 +250,7 @@
             "min_p": 0.005
           },
           "thinkingLevelMap": {
-            "off": "none",
+            "off": null,
             "minimal": null,
             "low": "low",
             "medium": null,
@@ -260,8 +260,8 @@
           }
         },
         {
-          "id": "halogen-qwen4-35b-a3b",
-          "name": "Halogen | Qwen4 35B-A3B (HT5 5-bit)",
+          "id": "qwen4-35b-a3b",
+          "name": "Gufo | Qwen4 35B-A3B (Q4)",
           "reasoning": true,
           "input": [
             "text",
@@ -296,116 +296,8 @@
           }
         },
         {
-          "id": "halogen-qwen3.8-flash-next-ht43",
-          "name": "Halogen | Qwen3.8 Flash Next (HT43 Native)",
-          "reasoning": true,
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 262144,
-          "maxTokens": 65536,
-          "samplingParams": {
-            "temperature": 1.0,
-            "top_p": 0.95,
-            "top_k": 20,
-            "min_p": 0.0,
-            "presence_penalty": 0.0
-          },
-          "thinkingLevelMap": {
-            "off": "none",
-            "minimal": null,
-            "low": "low",
-            "medium": "medium",
-            "high": null,
-            "xhigh": "xhigh",
-            "max": null
-          },
-          "samplingParamsByThinkingLevel": {
-            "off": {
-              "temperature": 0.7,
-              "top_p": 0.8,
-              "top_k": 20,
-              "min_p": 0.0,
-              "presence_penalty": 1.5
-            }
-          }
-        },
-        {
-          "id": "halogen-qwen3.8-flash-next-iq4",
-          "name": "Halogen | Qwen3.8 Flash Next (UD-IQ4_XS)",
-          "reasoning": true,
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 262144,
-          "maxTokens": 65536,
-          "samplingParams": {
-            "temperature": 1.0,
-            "top_p": 0.95,
-            "top_k": 20,
-            "min_p": 0.0,
-            "presence_penalty": 0.0
-          },
-          "thinkingLevelMap": {
-            "off": "none",
-            "minimal": null,
-            "low": "low",
-            "medium": "medium",
-            "high": null,
-            "xhigh": "xhigh",
-            "max": null
-          },
-          "samplingParamsByThinkingLevel": {
-            "off": {
-              "temperature": 0.7,
-              "top_p": 0.8,
-              "top_k": 20,
-              "min_p": 0.0,
-              "presence_penalty": 1.5
-            }
-          }
-        },
-        {
-          "id": "halogen-qwen3.8-flash-next-q4xl",
-          "name": "Halogen | Qwen3.8 Flash Next (UD-Q4_K_XL)",
-          "reasoning": true,
-          "input": [
-            "text",
-            "image"
-          ],
-          "contextWindow": 262144,
-          "maxTokens": 65536,
-          "samplingParams": {
-            "temperature": 1.0,
-            "top_p": 0.95,
-            "top_k": 20,
-            "min_p": 0.0,
-            "presence_penalty": 0.0
-          },
-          "thinkingLevelMap": {
-            "off": "none",
-            "minimal": null,
-            "low": "low",
-            "medium": "medium",
-            "high": null,
-            "xhigh": "xhigh",
-            "max": null
-          },
-          "samplingParamsByThinkingLevel": {
-            "off": {
-              "temperature": 0.7,
-              "top_p": 0.8,
-              "top_k": 20,
-              "min_p": 0.0,
-              "presence_penalty": 1.5
-            }
-          }
-        },
-        {
-          "id": "halogen-qwen3.8-flash-next",
-          "name": "Halogen | Qwen3.8 Flash Next",
+          "id": "qwen3.8-flash-next",
+          "name": "Gufo | Qwen3.8 Flash Next (Q4)",
           "reasoning": true,
           "input": [
             "text",
