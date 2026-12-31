@@ -53,6 +53,10 @@
 - Logs: Greetd (login) follow | journalctl -f -u greetd
 - Logs: User units | journalctl --user -n 100
 - Logs: Boot performance blame | systemd-analyze blame
+- AI: Claude Code + Zotero (ask the library) | claude-zotero
+- AI: Claude Code + Zotero + Stata (research) | claude-beta
+- AI: Claude Code + Family Vault | claude-fam
+- AI: Claude Code + CalTopo maps | claude-map
 - AI: Rebuild Pi container image | pi-rebuild
 - AI: Piwork dashboard (browse workspaces) | piwork
 - AI: Piwork stash recent chat into workspace | piwork stash
