@@ -242,7 +242,7 @@
             "text",
             "image"
           ],
-          "contextWindow": 262144,
+          "contextWindow": 400000,
           "maxTokens": 65536,
           "samplingParams": {
             "temperature": 1.0,
@@ -267,7 +267,7 @@
             "text",
             "image"
           ],
-          "contextWindow": 262144,
+          "contextWindow": 400000,
           "maxTokens": 65536,
           "samplingParams": {
             "temperature": 1.0,
@@ -303,7 +303,7 @@
             "text",
             "image"
           ],
-          "contextWindow": 262144,
+          "contextWindow": 400000,
           "maxTokens": 65536,
           "samplingParams": {
             "temperature": 1.0,

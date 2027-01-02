@@ -912,7 +912,7 @@ _pi_subagent_concurrency() {
 }
 
 pi() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) follow the model window instead
+  local +x PI_BLACKHOLE_COMPACT_AFTER_TOKENS  # not passed on: compact at 87.5% of the model's window (pi-blackhole-config.json)
   local -x PI_BLACKHOLE_MID_RUN_COMPACTION=resume    # transparent mid-run compaction at turn seams; cloud stays off
   _pi_subagent_concurrency 1
   _pi_nonstata_skills
@@ -1047,7 +1047,7 @@ cf() {
 }
 
 beta() {
-  local -x PI_BLACKHOLE_COMPACT_AFTER_TOKENS=230000  # local absolute compaction trigger; cloud sessions (pihat/betahat) follow the model window instead
+  local +x PI_BLACKHOLE_COMPACT_AFTER_TOKENS  # not passed on: compact at 87.5% of the model's window (pi-blackhole-config.json)
   local -x PI_BLACKHOLE_MID_RUN_COMPACTION=resume    # transparent mid-run compaction at turn seams; cloud stays off
   _pi_subagent_concurrency 1
   _pi_stata_skills

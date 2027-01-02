@@ -9,7 +9,9 @@ GUFO_CONTAINER=${GUFO_CONTAINER:-gufo}
 GUFO_IMAGE=${GUFO_IMAGE:-ghcr.io/gufo-org/toolboxes/gufo-runtime:latest}
 GUFO_PORT=${GUFO_PORT:-8732}
 GUFO_API=${GUFO_API:-http://127.0.0.1:${GUFO_PORT}}
-GUFO_CONTEXT=${GUFO_CONTEXT:-262144}
+# Context per session. Empty: set per model in start_server. Keep Pi's contextWindow
+# (~/.pi/agent/models.json) equal, because Pi compacts at 87.5% of that number.
+GUFO_CONTEXT=${GUFO_CONTEXT:-}
 GUFO_HOME=${GUFO_HOME:-$HOME/.local/share/gufo}
 # Flash-Next shares its GGUF shards with Lemonade instead of keeping a second
 # 112 GB copy. Its drafter and projector are in $GUFO_HOME/models.
@@ -113,7 +115,7 @@ wait_for_memory() {
 }
 
 start_server() {
-  local variant drafter state need
+  local variant drafter state need context
   variant=$(resolve_variant "${1:-}") || return 1
   drafter=${2:-}
   [[ -n "$drafter" ]] || { [[ "$variant" == nemo ]] && drafter=mtp || drafter=dflash2; }
@@ -123,9 +125,15 @@ start_server() {
     *) die "$variant does not support the drafter '$drafter'" ;;
   esac
 
+  # NemoChonk and Qwen4 are native 1M models; 400K matches the cloud profiles.
+  # Flash-Next is native 262K, and more would need YaRN.
+  context=$GUFO_CONTEXT
+  [[ -n "$context" ]] || { [[ "$variant" == flash ]] && context=262144 || context=400000; }
+
   state=$(container_state)
   if [[ "$state" == running && "$(container_label gufo.variant)" == "$variant" \
-        && "$(container_label gufo.drafter)" == "$drafter" ]]; then
+        && "$(container_label gufo.drafter)" == "$drafter" \
+        && "$(container_label gufo.context)" == "$context" ]]; then
     say "$variant is already running (drafter $drafter)"
     return 0
   fi
@@ -151,18 +159,18 @@ start_server() {
         mtp)     serve+=(--mtp-model "/flash/$FLASH_MTP") ;;
       esac ;;
     qwen4)
-      need=48
+      need=54
       serve=(--model qwen4-35b-a3b-q4 --served-model-name qwen4-35b-a3b --sessions 2 --reasoning-effort xhigh) ;;
     qwen4-q8)
-      need=64
+      need=70
       serve=(--model qwen4-35b-a3b-q8 --served-model-name qwen4-35b-a3b-q8 --sessions 2 --reasoning-effort xhigh) ;;
     nemo)
-      need=76
+      need=80
       # Fail instead of silently streaming experts from the SSD when memory is short.
       serve=(--model nemochonk-nano-95b-a7b-q4 --served-model-name nemochonk-nano --sessions 2
              --reasoning-effort max --stream-experts=false) ;;
   esac
-  serve+=(--speculative "$drafter" --context "$GUFO_CONTEXT" --no-download)
+  serve+=(--speculative "$drafter" --context "$context" --no-download)
 
   if [[ -n "$state" ]]; then
     [[ "$state" == running ]] && say "stopping $(container_label gufo.variant)" \
@@ -171,9 +179,9 @@ start_server() {
   fi
   evict_lemonade
   wait_for_memory "$need"
-  say "starting $variant (drafter $drafter)"
+  say "starting $variant (drafter $drafter, context $context)"
   podman run --detach --name "$GUFO_CONTAINER" --restart=no "${gpu_args[@]}" \
-    --label "gufo.variant=$variant" --label "gufo.drafter=$drafter" \
+    --label "gufo.variant=$variant" --label "gufo.drafter=$drafter" --label "gufo.context=$context" \
     --publish "127.0.0.1:${GUFO_PORT}:8080" "${volumes[@]}" \
     "$GUFO_IMAGE" gufo serve --host 0.0.0.0 --port 8080 llm "${serve[@]}" >/dev/null
 }
