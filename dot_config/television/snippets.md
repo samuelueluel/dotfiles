@@ -67,8 +67,8 @@
 - AI: Piwork rename workspace folder | piwork rename
 - AI: Open Pi Workspaces in Television | tv "Workspaces (Pi)"
 
-- AI: Lemonade status (loaded models + slots) | lem-status
-- AI: Lemonade unload all models | lem-unload
+- AI: Local model status (Lemonade + Gufo) | lem-status
+- AI: Unload all local models (Lemonade + Gufo) | lem-unload
 - AI: Lemonade logs (downloads / activity) | podman logs --tail 20 lemonade
 - AI: Restart Lemonade (reload recipe/registry) | podman restart lemonade
 - AI: Gufo status | gufo status

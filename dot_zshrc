@@ -655,7 +655,7 @@ _pi_theme_args() {
 # --- LEMONADE HELPERS ---
 LEM_API="http://127.0.0.1:13305/api/v1"
 
-# lem-status: show all loaded models across every slot category, Ramalama, OCR pipelines, and active Pi sessions
+# lem-status: show all loaded models across every slot category, Gufo, Ramalama, OCR pipelines, and active Pi sessions
 lem-status() {
   local _embedder_id _reranker_id _vlm_id _zsurya_id _dsurya_id _zvlm_id
   _embedder_id=$(curl -sf -m 2 "http://localhost:8082/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
@@ -667,6 +667,11 @@ lem-status() {
   _dsurya_id=$(curl -sf -m 2 "http://127.0.0.1:18091/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
   _zvlm_id=$(curl -sf -m 2 "http://127.0.0.1:18084/v1/models" 2>/dev/null | grep -oE '"id": ?"[^"]*"' | head -1 | cut -d'"' -f4)
 
+  # Gufo: state and launch labels from the container, live use from the server.
+  local _gufo_info _gufo_slots
+  _gufo_info=$(podman inspect --format '{{.State.Status}}|{{index .Config.Labels "gufo.variant"}}|{{index .Config.Labels "gufo.drafter"}}' "${GUFO_CONTAINER:-gufo}" 2>/dev/null)
+  [[ "$_gufo_info" == running* ]] && _gufo_slots=$(curl -sf -m 3 "${${GUFO_API:-http://127.0.0.1:8732}%/}/slots" 2>/dev/null)
+
   python3 - \
     "$(curl -s -m 5 "$LEM_API/health" 2>/dev/null || true)" \
     "${_embedder_id:-}" \
@@ -674,7 +679,9 @@ lem-status() {
     "${_vlm_id:-}" \
     "${_zsurya_id:-}" \
     "${_dsurya_id:-}" \
-    "${_zvlm_id:-}" <<'PY'
+    "${_zvlm_id:-}" \
+    "${_gufo_info:-}" \
+    "${_gufo_slots:-}" <<'PY'
 import sys, json, os, glob
 
 c_bold = "\033[1m"
@@ -724,7 +731,7 @@ else:
         banner("Lemonade", f"{status} · v{ver}" if ver else status)
         loaded = d.get("all_models_loaded") or []
         if not loaded:
-            print(f"  {c_dim}models{c_reset}   none (RAM clear)")
+            print(f"  {c_dim}models{c_reset}   none")
         else:
             print(f"  {c_dim}models{c_reset}")
             for m in loaded:
@@ -743,6 +750,25 @@ else:
     except Exception:
         banner("Lemonade", "error")
         print(f"  {c_dim}status{c_reset}   invalid response")
+
+print()
+
+# Gufo (main chat engine, :8732)
+g_state, g_variant, g_drafter = ((sys.argv[8] if len(sys.argv) > 8 else "").split("|") + ["", "", ""])[:3]
+if g_state != "running":
+    banner("Gufo", "off")
+    print(f"  {c_dim}model{c_reset}    none")
+else:
+    try:
+        slots = json.loads(sys.argv[9])
+        busy = sum(bool(s.get("is_processing")) for s in slots)
+        banner("Gufo", f"{busy} of {len(slots)} sessions busy" if busy else "ready")
+        print(f"  {c_dim}model{c_reset}    {slots[0].get('model') or g_variant}")
+        print(f"  {c_dim}context{c_reset}  {slots[0]['n_ctx']:,} tokens · {len(slots)} session{'s' if len(slots) != 1 else ''}")
+    except Exception:
+        banner("Gufo", "loading or not responding")
+        print(f"  {c_dim}model{c_reset}    {g_variant}")
+    print(f"  {c_dim}drafter{c_reset}  {g_drafter}")
 
 print()
 
@@ -837,9 +863,10 @@ else:
 PY
 }
 
-# lem-unload: drop ALL models from RAM and force-kill lingering engine processes
+# lem-unload: drop ALL models from RAM, stop Gufo, and force-kill lingering engine processes
 lem-unload() {
-  local out
+  local out gufo_ok=1
+  command gufo stop || gufo_ok=0
   out=$(curl -s -m 10 -X POST "$LEM_API/unload" -H 'Content-Type: application/json' -d '{}' 2>/dev/null) \
     || { echo "Lemonade not reachable on $LEM_API"; }
   if [[ -n "$out" ]]; then
@@ -852,7 +879,12 @@ lem-unload() {
   # a host-wide pkill nukes them (2026-08-15: lem-unload killed all three; the
   # embedder/reranker containers self-removed via --rm).
   podman exec lemonade pkill -9 llama-server 2>/dev/null || true
-  echo "RAM cleared & orphan engine processes terminated."
+  if (( gufo_ok )); then
+    echo "RAM cleared & orphan engine processes terminated."
+  else
+    echo "Lemonade cleared, but Gufo did not stop and may still hold memory (see: gufo status)." >&2
+    return 1
+  fi
 }
 
 _pi_pick_local_model() {

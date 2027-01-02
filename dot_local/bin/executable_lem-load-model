@@ -124,6 +124,11 @@ fi
 
 load_json=$(python3 -c 'import json, sys; print(json.dumps({"model_name": sys.argv[1], "llamacpp_args": sys.argv[2]}))' "$id" "$args")
 
+# Gufo and a Lemonade chat model do not fit in memory together.
+if command -v gufo >/dev/null 2>&1; then
+  gufo stop >&2 || die "could not stop Gufo; not loading $id"
+fi
+
 # Loading right after an unload races the amdgpu GTT teardown (Lemonade's reload
 # path kills and respawns immediately, and a Flash-Next model takes minutes to
 # drain). Unload, wait for idle, then wait for the host-side GTT to drain.
